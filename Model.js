@@ -411,7 +411,10 @@ function pressureColor(percent, calm, warn, danger) {
 }
 
 // Saved disk and sensor choices rewritten to the identities the sampler
-// reports, as {key: value} for each setting that changes, or null.
+// reports, as {key: value} for each setting that changes, or null. The
+// widget applies these in memory and never writes them back on its own:
+// shell.json can be shared by several machines, and nvme0n1 or a driver-only
+// sensor id names a different device on each one.
 function stableSettings(settings, snapshot) {
   var out = {}
   var any = false
@@ -517,6 +520,33 @@ function barDisksHere(snapshot, settings) {
   if (list.length === 0 || Object.keys(perDisk).length === 0) return list
   for (var i = 0; i < list.length; i++) if (resolveDisk(snapshot, list[i].disk) !== "") return list
   return [{ disk: "all", show: list[0].show }]
+}
+
+// The disk readouts the bar draws on this machine, as [{disk, show}] with
+// disk a kernel name or "all". Drives that are not attached here are
+// skipped, so one barDisks listing every machine's drives shows each
+// machine its own. Until the sampler has reported any disk, only "all"
+// readouts are drawn, never one for a drive that may not be here.
+function barDiskReadouts(snapshot, settings) {
+  var perDisk = snapshot && snapshot.disks ? (snapshot.disks.perDisk || {}) : {}
+  var known = Object.keys(perDisk).length > 0
+  var list = barDisksHere(snapshot, settings)
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    var name = known ? resolveDisk(snapshot, list[i].disk) : (list[i].disk === "all" ? "all" : "")
+    if (name !== "") out.push({ disk: name, show: list[i].show })
+  }
+  return out
+}
+
+// barDisks entries for drives this machine does not have, as [{disk, show}],
+// so an edit made here keeps the readouts other machines saved.
+function barDisksElsewhere(snapshot, settings) {
+  var perDisk = snapshot && snapshot.disks ? (snapshot.disks.perDisk || {}) : {}
+  if (Object.keys(perDisk).length === 0) return []
+  var raw = String(settingValue(settings, "barDisks") || "").trim()
+  if (!raw) return []
+  return barDisks(settings).filter(function(entry) { return resolveDisk(snapshot, entry.disk) === "" })
 }
 
 function barDisksText(list) {

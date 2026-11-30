@@ -99,8 +99,13 @@ Column {
 
   // Add, drop, or retarget one disk readout, kept in the Source list order
   // ("All disks" first) so the bar stays stable however the switches flip.
+  // Readouts for drives this machine lacks, saved on another machine that
+  // shares shell.json, stay at the end of the list.
   function setBarDisk(disk, enabled, show) {
-    var list = barDiskList.map(function(entry) { return { disk: entry.disk, show: entry.show } })
+    var elsewhere = Model.barDisksElsewhere(snapshot, stableSettings)
+    var list = barDiskList
+      .filter(function(entry) { return root.diskIndex(elsewhere, entry.disk) === -1 })
+      .map(function(entry) { return { disk: entry.disk, show: entry.show } })
     var at = diskIndex(list, disk)
     if (enabled && at === -1) list.push({ disk: disk, show: show || "speed" })
     else if (enabled && show) list[at].show = show
@@ -110,7 +115,7 @@ Column {
       var ia = order.indexOf(a.disk), ib = order.indexOf(b.disk)
       return (ia === -1 ? order.length : ia) - (ib === -1 ? order.length : ib)
     })
-    set("barDisks", Model.barDisksText(list))
+    set("barDisks", Model.barDisksText(list.concat(elsewhere)))
   }
 
   // Until barDisks is saved, the bar's disk readout is inferred from the
