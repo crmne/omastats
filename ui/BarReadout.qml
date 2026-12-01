@@ -552,7 +552,7 @@ WidgetButton {
     HistoryGraph {
       width: root.pictureWidth
       height: root.graphHeight
-      barWidth: 1
+      barWidth: 2
       gap: 1
       ceiling: 100
       series: root.module === "cpu"
@@ -579,7 +579,7 @@ WidgetButton {
     MirrorGraph {
       width: root.pictureWidth
       height: root.graphHeight
-      barWidth: 1
+      barWidth: 2
       gap: 1
       up: root.module === "network" ? (root.hist.netTx || []) : root.diskReadHistory
       down: root.module === "network" ? (root.hist.netRx || []) : root.diskWriteHistory

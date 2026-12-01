@@ -6,8 +6,9 @@ import "../Model.js" as Model
 
 // Bidirectional bar history for send/receive and read/write: `up` grows
 // from the midline upward, `down` grows from it downward, both on one
-// shared scale so the eye can compare them.
-Canvas {
+// shared scale so the eye can compare them. Bars are Rectangles on device
+// pixels, as in HistoryGraph.
+Item {
   id: root
 
   property var up: []
@@ -20,8 +21,11 @@ Canvas {
   property int gap: 1
   property color midlineColor: Util.alpha(Commons.Color.popups.text, 0.18)
 
-  readonly property int pitch: Math.max(1, barWidth + gap)
-  readonly property int capacity: Math.max(1, Math.floor((width + gap) / pitch))
+  // Bars snap to the window's device pixels; Screen's ratio is a whole
+  // number on a fractional-scale output, between them.
+  readonly property real deviceScale: Model.deviceScale(root.QsWindow.window)
+  readonly property var layout: Model.barLayout(width, barWidth, gap, deviceScale)
+  readonly property int capacity: layout.capacity
   readonly property real peakUp: computePeak(up)
   readonly property real peakDown: computePeak(down)
 
@@ -33,63 +37,40 @@ Canvas {
     return m
   }
 
-  // Bars snap to the window's device pixels; Screen's ratio is a whole
-  // number on a fractional-scale output, between them.
-  readonly property real deviceScale: Model.deviceScale(root.QsWindow.window)
+  readonly property var shape: Model.mirrorRects(up, down, layout, height,
+    Math.max(Number(floor) || 1, peakUp, peakDown) * headroom)
 
-  antialiasing: false
-  renderStrategy: Canvas.Cooperative
+  // One cell per bar and direction, so the Repeater keeps its delegates.
+  readonly property var cells: {
+    var out = new Array(capacity * 2)
+    var rects = shape.rects
+    for (var i = 0; i < rects.length; i++) out[rects[i].bar * 2 + rects[i].series] = rects[i]
+    return out
+  }
 
-  onUpChanged: requestPaint()
-  onDownChanged: requestPaint()
-  onUpColorChanged: requestPaint()
-  onDownColorChanged: requestPaint()
-  onWidthChanged: requestPaint()
-  onHeightChanged: requestPaint()
-  onMidlineColorChanged: requestPaint()
-  onVisibleChanged: if (visible) requestPaint()
-  onDeviceScaleChanged: requestPaint()
+  Repeater {
+    model: root.capacity * 2
 
-  onPaint: {
-    var ctx = getContext("2d")
-    ctx.clearRect(0, 0, width, height)
-    if (width <= 0 || height <= 0) return
+    Rectangle {
+      required property int index
+      readonly property var cell: root.cells[index]
 
-    var dpr = root.deviceScale
-    var snap = function(v) { return Math.round(v * dpr) / dpr }
-    var n = root.capacity
-    var upList = Array.isArray(root.up) ? root.up : []
-    var downList = Array.isArray(root.down) ? root.down : []
-    var len = Math.max(upList.length, downList.length)
-    var mid = snap(height / 2)
-    var half = Math.max(1, mid - 1)
-    var max = Math.max(Number(root.floor) || 1, root.peakUp, root.peakDown) * root.headroom
-
-    var paint = function(list, color, direction) {
-      ctx.fillStyle = color
-      for (var b = 0; b < n; b++) {
-        var idx = len - n + b
-        if (idx < 0) continue
-        var v = Number(list[idx]) || 0
-        if (v <= 0) continue
-        var h = Math.min(half, v / max * half)
-        if (h < 1 / dpr) h = 1 / dpr
-        var x = snap(width - (n - b) * root.pitch + root.gap)
-        var w = Math.max(1 / dpr, snap(root.barWidth))
-        if (direction < 0) {
-          var top = snap(mid - h)
-          ctx.fillRect(x, top, w, mid - top)
-        } else {
-          var bottom = snap(mid + 1 + h)
-          ctx.fillRect(x, mid + 1, w, bottom - (mid + 1))
-        }
-      }
+      visible: !!cell
+      x: cell ? cell.x : 0
+      y: cell ? cell.y : 0
+      width: cell ? cell.width : 0
+      height: cell ? cell.height : 0
+      antialiasing: false
+      color: index % 2 === 0 ? root.upColor : root.downColor
     }
+  }
 
-    paint(upList, root.upColor, -1)
-    paint(downList, root.downColor, 1)
-
-    ctx.fillStyle = root.midlineColor
-    ctx.fillRect(0, mid, width, 1)
+  Rectangle {
+    x: 0
+    y: root.shape.mid
+    width: root.width
+    height: root.layout.line
+    antialiasing: false
+    color: root.midlineColor
   }
 }

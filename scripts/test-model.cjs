@@ -572,3 +572,45 @@ test("two-line rates are centred by their figures, not their line boxes", () => 
   assert.ok(Math.abs(model.inkOffset(10.25, 12.35, 6.98) + 0.585) < 1e-9);
   assert.equal(model.inkOffset(10, 13, 7), 0);
 });
+
+test("graph bars are whole device pixels, all the same width and gap", () => {
+  // 1.33 scale: one logical pixel each used to round to 1 or 2 device
+  // pixels by position, merging neighbours where a gap rounded to 0.
+  const layout = model.barLayout(48, 2, 1, 4 / 3);
+  assert.equal(layout.capacity, 16);
+  const edges = [];
+  for (let i = 0; i < layout.capacity; i++) {
+    const slot = layout.slot(i);
+    const left = slot.x * 4 / 3, width = slot.width * 4 / 3;
+    assert.ok(Math.abs(left - Math.round(left)) < 1e-9, `bar ${i} left`);
+    assert.ok(Math.abs(width - 3) < 1e-9, `bar ${i} width`);
+    edges.push(Math.round(left));
+  }
+  for (let i = 1; i < edges.length; i++) assert.equal(edges[i] - edges[i - 1], 4);
+  assert.equal(edges.at(-1) + 3, 64);
+  const thin = model.barLayout(10, 0, 0, 1);
+  assert.equal(thin.slot(0).width, 1);
+  assert.equal(thin.capacity, 5);
+});
+
+test("history and mirror bars sit on device pixels at a fractional scale", () => {
+  const s = 4 / 3;
+  const onGrid = v => Math.abs(v * s - Math.round(v * s)) < 1e-9;
+  const layout = model.barLayout(24, 2, 1, s);
+  assert.equal(layout.line * s, 1);
+  const series = [[10, 50, 0, 100, 33], [5, 20, 0, 0, 7]];
+  const rects = plain(model.historyRects(series, layout, 15, true, 100, 1, 1));
+  assert.equal(rects.length, 7);
+  for (const r of rects) for (const k of ["x", "y", "width", "height"]) assert.ok(onGrid(r[k]), `${k} ${r[k]}`);
+  // Stacked segments touch, and the full bar reaches the top.
+  const third = rects.filter(r => r.index === 1);
+  assert.equal(third[1].y + third[1].height, third[0].y);
+  assert.equal(rects.find(r => r.index === 3).y, 0);
+  const mirror = plain(model.mirrorRects([0, 4, 100], [100, 1, 0], layout, 15, 100));
+  assert.ok(onGrid(mirror.mid));
+  for (const r of mirror.rects) {
+    for (const k of ["x", "y", "width", "height"]) assert.ok(onGrid(r[k]), `${k} ${r[k]}`);
+    if (r.series === 0) assert.equal(r.y + r.height, mirror.mid);
+    else assert.equal(r.y, mirror.mid + layout.line);
+  }
+});

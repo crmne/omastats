@@ -5,9 +5,11 @@ import qs.Commons as Commons
 import "../Model.js" as Model
 
 // iStat-style bar history: one thin vertical bar per sample, newest at the
-// right, stacked bottom-to-top when several series are given. Bars are
-// snapped to device pixels so 1px marks stay crisp on fractional scales.
-Canvas {
+// right, stacked bottom-to-top when several series are given. Each bar is
+// a Rectangle with its edges on device pixels, like an SVG drawn with
+// crispEdges: a Canvas is a texture the scene graph resamples on a
+// fractional-scale display, which blurs the gaps between bars.
+Item {
   id: root
 
   property var series: []
@@ -21,78 +23,52 @@ Canvas {
   property bool showBaseline: true
   property color baselineColor: Util.alpha(Commons.Color.popups.text, 0.14)
 
-  readonly property int pitch: Math.max(1, barWidth + gap)
-  readonly property int capacity: Math.max(1, Math.floor((width + gap) / pitch))
-
   // Bars snap to the window's device pixels; Screen's ratio is a whole
   // number on a fractional-scale output, between them.
   readonly property real deviceScale: Model.deviceScale(root.QsWindow.window)
+  readonly property var layout: Model.barLayout(width, barWidth, gap, deviceScale)
+  readonly property int capacity: layout.capacity
+  readonly property int seriesCount: Math.max(1, Array.isArray(series) ? series.length : 0)
 
-  antialiasing: false
-  renderStrategy: Canvas.Cooperative
+  // One cell per bar and series, so the Repeater keeps its delegates and
+  // only rebinds them as samples arrive.
+  readonly property var cells: {
+    var out = new Array(capacity * seriesCount)
+    var rects = Model.historyRects(series, layout, height, showBaseline, ceiling, floor, headroom)
+    for (var i = 0; i < rects.length; i++) out[rects[i].bar * seriesCount + rects[i].series] = rects[i]
+    return out
+  }
 
-  onSeriesChanged: requestPaint()
-  onColorsChanged: requestPaint()
-  onSampleColorsChanged: requestPaint()
-  onCeilingChanged: requestPaint()
-  onWidthChanged: requestPaint()
-  onHeightChanged: requestPaint()
-  onBaselineColorChanged: requestPaint()
-  onVisibleChanged: if (visible) requestPaint()
-  onDeviceScaleChanged: requestPaint()
+  Repeater {
+    model: root.capacity * root.seriesCount
 
-  onPaint: {
-    var ctx = getContext("2d")
-    ctx.clearRect(0, 0, width, height)
-    if (width <= 0 || height <= 0) return
-
-    var dpr = root.deviceScale
-    var snap = function(v) { return Math.round(v * dpr) / dpr }
-    var list = Array.isArray(root.series) ? root.series : []
-    var count = list.length
-    var n = root.capacity
-    var len = 0
-    for (var s = 0; s < count; s++) if (list[s] && list[s].length > len) len = list[s].length
-
-    var baseH = root.showBaseline ? 1 : 0
-    var usable = Math.max(1, height - baseH)
-    var max = Number(root.ceiling)
-    if (!(max > 0)) {
-      max = Math.max(0.000001, Number(root.floor) || 0)
-      for (var i = Math.max(0, len - n); i < len; i++) {
-        var sum = 0
-        for (var k = 0; k < count; k++) sum += Number(list[k] ? list[k][i] : 0) || 0
-        if (sum > max) max = sum
+    Rectangle {
+      required property int index
+      readonly property var cell: root.cells[index]
+      readonly property var sampleColor: {
+        if (!cell) return null
+        var perSeries = root.sampleColors[cell.series]
+        return Array.isArray(perSeries) ? perSeries[cell.index] : null
       }
-      max *= root.headroom
-    }
 
-    for (var b = 0; b < n; b++) {
-      var idx = len - n + b
-      if (idx < 0) continue
-      var x = width - (n - b) * root.pitch + root.gap
-      var y = height - baseH
-      for (var c = 0; c < count; c++) {
-        var v = Number(list[c] ? list[c][idx] : 0) || 0
-        if (v <= 0) continue
-        var h = Math.min(usable, v / max * usable)
-        if (h < 1 / dpr) h = 1 / dpr
-        var top = snap(y - h)
-        var bottom = snap(y)
-        if (bottom - top < 1 / dpr) top = bottom - 1 / dpr
-        var perSeries = root.sampleColors[c]
-        var sampleColor = Array.isArray(perSeries) ? perSeries[idx] : null
-        ctx.globalAlpha = c === 1 && sampleColor ? 0.62 : 1
-        ctx.fillStyle = sampleColor || root.colors[c] || Commons.Color.accent
-        ctx.fillRect(snap(x), top, Math.max(1 / dpr, snap(root.barWidth)), bottom - top)
-        ctx.globalAlpha = 1
-        y -= h
-      }
+      visible: !!cell
+      x: cell ? cell.x : 0
+      y: cell ? cell.y : 0
+      width: cell ? cell.width : 0
+      height: cell ? cell.height : 0
+      antialiasing: false
+      color: sampleColor || (cell ? root.colors[cell.series] : null) || Commons.Color.accent
+      opacity: cell && cell.series === 1 && sampleColor ? 0.62 : 1
     }
+  }
 
-    if (root.showBaseline) {
-      ctx.fillStyle = root.baselineColor
-      ctx.fillRect(0, height - 1, width, 1)
-    }
+  Rectangle {
+    visible: root.showBaseline
+    x: 0
+    y: root.height - root.layout.line
+    width: root.width
+    height: root.layout.line
+    antialiasing: false
+    color: root.baselineColor
   }
 }
