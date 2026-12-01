@@ -237,9 +237,20 @@ the shell re-applies older settings to the widget. Disks are saved by their
 temperature sensors that share a driver (two NVMe drives, two DIMMs) by the
 device they sit on, so a choice stays with the same hardware when the kernel
 numbers `nvme0n1` and `nvme1n1` the other way round on the next boot. Disks
-saved by kernel name in earlier versions are switched to their id
-automatically. The same keys can be edited there by hand or through
-Setup → Plugins:
+saved by kernel name and sensors saved by driver alone in earlier versions
+still work: they are matched to this machine's devices as they are read, and
+saved by id the next time you change them on the Settings page. The widget
+never rewrites them by itself.
+
+One `shell.json` can be shared by several machines. Drives in `barDisks` that
+a machine does not have are skipped, so listing every machine's drives shows
+each machine its own (and one readout for all disks on a machine with none of
+them); editing the disks on the Settings page keeps the other machines'
+entries. With `barGpus` set to `discrete`, a GPU readout shows each machine's
+discrete cards, its integrated GPU when that is all it has, and nothing on a
+machine without a GPU. Prefer `discrete` over PCI addresses in a shared file,
+since two machines often have different cards at `0000:01:00.0`. The same keys
+can be edited there by hand or through Setup → Plugins:
 
 | Key                       | Default                                   | Meaning                                                   |
 |---------------------------|-------------------------------------------|-----------------------------------------------------------|
