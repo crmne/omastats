@@ -9,9 +9,11 @@ shows, in the bar and in the panel, is configurable from inside the panel.
 
 OmaStats is an independent project and is not affiliated with Bjango.
 
-![The OmaStats Memory and CPU pages side by side, using synthetic demo data](preview.png)
+![OmaStats in the Omarchy bar with CPU, GPU, memory, network, disk and temperature readouts, and the CPU panel open beneath them, using synthetic demo data](preview.png)
 
-![Memory, Network, Sensors and Settings pages](preview-pages.png)
+![The bar readouts in the Tokyo Night, Ristretto, Gruvbox and Catppuccin Latte themes, enlarged: OmaStats takes its colours from the theme](preview-bar.png)
+
+![The Memory, Disks, Network and Sensors pages, using synthetic demo data](preview-pages.png)
 
 ## Modules
 
