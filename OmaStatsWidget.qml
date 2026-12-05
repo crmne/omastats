@@ -42,7 +42,10 @@ Panel {
     }
     return out
   }
+  // Every readout switched off: the bar shows one CPU glyph that opens the panel.
+  readonly property bool iconOnly: Model.barIconOnly(settings)
   readonly property var barModules: {
+    if (iconOnly) return []
     var out = []
     for (var i = 0; i < configuredModules.length; i++) {
       var id = configuredModules[i]
@@ -267,8 +270,14 @@ Panel {
     for (var key in defaults) persist(key, defaults[key])
   }
 
-  implicitWidth: readouts.implicitWidth + Style.space(2)
-  implicitHeight: vertical ? readouts.implicitHeight : barSize
+  implicitWidth: (iconOnly ? iconButton.implicitWidth : readouts.implicitWidth) + Style.space(2)
+  implicitHeight: vertical ? (iconOnly ? iconButton.implicitHeight : readouts.implicitHeight) : barSize
+
+  function onBarButton(id, button) {
+    if (button === Qt.LeftButton) toggleModule(id)
+    else if (button === Qt.RightButton && bar) bar.run("omarchy-launch-or-focus-tui btop")
+    else if (button === Qt.MiddleButton) refresh()
+  }
 
   onOpenedChanged: {
     if (!service) return
@@ -311,6 +320,7 @@ Panel {
   Grid {
     id: readouts
     anchors.centerIn: parent
+    visible: !root.iconOnly
     columns: root.vertical ? 1 : root.barModules.length
     rows: root.vertical ? root.barModules.length : 1
     columnSpacing: 0
@@ -335,13 +345,19 @@ Panel {
         barSensors: root.barSensors
         settings: root.settings
         labelMode: root.barLabels
-        onActivated: function(id, button) {
-          if (button === Qt.LeftButton) root.toggleModule(id)
-          else if (button === Qt.RightButton && root.bar) root.bar.run("omarchy-launch-or-focus-tui btop")
-          else if (button === Qt.MiddleButton) root.refresh()
-        }
+        onActivated: function(id, button) { root.onBarButton(id, button) }
       }
     }
+  }
+
+  WidgetButton {
+    id: iconButton
+    anchors.centerIn: parent
+    visible: root.iconOnly
+    bar: root.bar
+    text: Model.moduleDef("cpu").icon
+    tooltipText: "OmaStats"
+    onPressed: function(button) { root.onBarButton("cpu", button) }
   }
 
   KeyboardPanel {
