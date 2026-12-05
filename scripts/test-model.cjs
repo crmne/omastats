@@ -614,3 +614,14 @@ test("history and mirror bars sit on device pixels at a fractional scale", () =>
     else assert.equal(r.y, mirror.mid + layout.line);
   }
 });
+
+test("an emptied bar module list shows only the icon, an unset one the defaults", () => {
+  assert.equal(model.barIconOnly({ modules: "" }), true);
+  assert.equal(model.barIconOnly({ modules: " , " }), true);
+  assert.equal(model.barIconOnly({ modules: [] }), true);
+  assert.equal(model.barIconOnly({ modules: "bogus" }), true);
+  assert.equal(model.barIconOnly({}), false);
+  assert.equal(model.barIconOnly(null), false);
+  assert.equal(model.barIconOnly({ modules: "cpu" }), false);
+  assert.equal(model.barIconOnly({ modules: "battery" }), false);
+});
