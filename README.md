@@ -19,8 +19,8 @@ OmaStats is an independent project and is not affiliated with Bjango.
 
 | Module  | Bar readout                         | Panel                                                                 |
 |---------|-------------------------------------|-----------------------------------------------------------------------|
-| CPU     | glyph · user/system history · %     | User/system history, package power, per-core rings, load, uptime, top processes |
-| GPU     | one readout per GPU · history · %   | Its own tab, with aligned load and VRAM histories when reported, and the processes using each card |
+| CPU     | glyph · user/system or power history · % or W | User/system history, package power, per-core rings, load, uptime, top processes |
+| GPU     | one readout per GPU · load or power history · % or W | Its own tab, with aligned load and VRAM histories when reported, and the processes using each card |
 | Memory  | glyph · used history · %            | Swap, memory and memory pressure rings, breakdown, processes          |
 | Disks   | per disk: read/write history and rates, space used | Internal, external and network volumes; click one for its drive's activity, latency, queue and processes; I/O pressure; problems that slow a drive down, each with a Fix button |
 | Network | glyph · up/down history · rates     | Upload/download, interfaces, public and local IPs, traffic per process |
@@ -203,7 +203,8 @@ Open the panel and click the gear at the right end of the tab strip (or press `s
 - **Bar**: switch each module's readout on or off, order them with the arrows,
   and pick each one's look: a mini history graph, a fullness ring (CPU, GPU,
   memory, disk capacity, battery charge), a figure, or a graph or ring with the
-  figure. Disks get a readout for each device you tick (or all disks together),
+  figure. CPU and GPU also offer wattage alone or a wattage history graph with
+  the wattage figure. Disks get a readout for each device you tick (or all disks together),
   each showing read/write speed, space used, or both; the Sensors readout
   shows whichever temperatures and fans you tick. GPU memory can get its own
   VRAM readout beside each selected GPU, drawn in the GPU readout's look. On a
@@ -216,12 +217,16 @@ Open the panel and click the gear at the right end of the tab strip (or press `s
   bar graph width, optional utilization colors, and a reset.
 
 Utilization colors are off by default. When enabled, they grade CPU, GPU load,
-GPU memory, and system memory bar figures and graph samples. The GPU tab's load
+GPU memory, system memory, and CPU/GPU wattage bar figures and graph samples
+(wattage is graded against each device's reported power limit: RAPL PL1 / APU
+PPT cap for CPU with a model-class fallback when the kernel omits a cap, and
+`power.limit` or hwmon `power*_cap` for GPU). The GPU tab's load
 and VRAM histories use the same grades. CPU, GPU load, GPU memory, system memory,
 and disk capacity rings are graded too, along with disk capacity figures. The displayed
 rounded percentage selects low below 25%, normal 25–59%,
 warning 60–84%, or critical 85% and higher. Each grade accepts a `#RRGGBB`
-color. Disk and network transfer rates, battery, sensors, and other panel graphs
+color. Disk and network transfer rates, battery, sensors, wattage readouts
+without a reported power limit, and other panel graphs
 and rings keep their theme colors. The default green, blue, orange, and red shades
 adapt to light and dark bars and popups. A custom hex color stays fixed across
 themes; clear its field to return to the theme-aware default.
@@ -245,7 +250,7 @@ Setup → Plugins:
 |---------------------------|-------------------------------------------|-----------------------------------------------------------|
 | `modules`                 | `cpu,memory,network,gpu,disks`            | Bar readouts, in order: `cpu gpu memory disks network sensors battery` |
 | `style`                   | `both`                                    | Default look of a readout: `graph`, `ring`, `text`, `both` (graph and figure), or `ring-text` |
-| `cpuStyle` … `batteryStyle` | CPU and GPU `graph`, memory `ring`, disks `graph`, others *(inherit)* | Per-module override of `style`. Until either is saved, the defaults shown apply; a bar whose `style` was saved before 1.8 keeps it for every module |
+| `cpuStyle` … `batteryStyle` | CPU and GPU `graph`, memory `ring`, disks `graph`, others *(inherit)* | Per-module override of `style`. CPU and GPU also accept `watts` (wattage figure) and `graph-watts` (wattage history graph and figure). Until either is saved, the defaults shown apply; a bar whose `style` was saved before 1.8 keeps it for every module |
 | `tabs`                    | `cpu,gpu,memory,disks,network,sensors,power` | Tabs shown in the panel; `battery` reads as `power`  |
 | `graphWidth`              | `36`                                      | Width of each mini graph in the bar                       |
 | `barLabels`               | `text`                                    | `text` stacks the module's letters vertically (across a vertical bar), `inline` writes the short name horizontally on one line, `icon` uses glyphs |

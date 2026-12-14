@@ -69,12 +69,15 @@ Item {
     // keeps its own graph when the bar shows several GPUs.
     var gpuHistory = {}
     var gpuMemoryHistory = {}
+    var gpuPowerHistory = {}
     for (var gi = 0; gi < gpuList.length; gi++) {
       var gpuKey = Model.gpuId(gpuList[gi]) || String(gi)
       var previousGpu = h.gpus && h.gpus[gpuKey] ? h.gpus[gpuKey] : []
       gpuHistory[gpuKey] = Model.pushNullableHistory(previousGpu, Model.gpuHasUtil(gpuList[gi]) ? gpuList[gi].util : null, n)
       var previousMemory = h.gpuMemory && h.gpuMemory.gpus && h.gpuMemory.gpus[gpuKey] ? h.gpuMemory.gpus[gpuKey] : []
       gpuMemoryHistory[gpuKey] = Model.pushNullableHistory(previousMemory, Model.gpuMemoryPercent(gpuList[gi]), n)
+      var previousPower = h.gpuPower && h.gpuPower.gpus && h.gpuPower.gpus[gpuKey] ? h.gpuPower.gpus[gpuKey] : []
+      gpuPowerHistory[gpuKey] = Model.pushNullableHistory(previousPower, Model.finiteWatts(gpuList[gi].power) ? Number(gpuList[gi].power) : null, n)
     }
     var diskHistory = {}
     for (var name in perDisk) {
@@ -94,6 +97,10 @@ Item {
       gpuMemory: {
         gpu: Model.pushNullableHistory(h.gpuMemory && h.gpuMemory.gpu, Model.gpuMemoryPercent(gpu), n),
         gpus: gpuMemoryHistory
+      },
+      gpuPower: {
+        gpu: Model.pushNullableHistory(h.gpuPower && h.gpuPower.gpu, gpu && Model.finiteWatts(gpu.power) ? Number(gpu.power) : null, n),
+        gpus: gpuPowerHistory
       },
       memUsed: Model.pushNullableHistory(h.memUsed, mem.total > 0 ? memPercent : null, n),
       memPressure: Model.pushHistory(h.memPressure, mem.pressureSome, n),

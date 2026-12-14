@@ -306,5 +306,34 @@ class AppleSmcTests(unittest.TestCase):
             self.assertFalse(NAMESPACE["behind_external_port"](str(internal), root))
 
 
+class PowerLimitTests(unittest.TestCase):
+    def test_rapl_limit_prefers_pl1_and_skips_unlimited_sentinels(self):
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            (base / "constraint_0_name").write_text("long_term\n")
+            (base / "constraint_0_power_limit_uw").write_text("180000000\n")
+            (base / "constraint_0_max_power_uw").write_text("65000000\n")
+            self.assertEqual(NAMESPACE["rapl_package_limit"](str(base)), 180.0)
+            (base / "constraint_0_power_limit_uw").write_text("4095000000\n")
+            self.assertEqual(NAMESPACE["rapl_package_limit"](str(base)), 65.0)
+
+    def test_nvidia_and_hwmon_power_limits_are_parsed(self):
+        sampler = NAMESPACE["GpuSampler"].__new__(NAMESPACE["GpuSampler"])
+        sampler.lock = NAMESPACE["threading"].Lock()
+        sampler.latest = {}
+        sampler._store_nvidia(
+            "00000000:01:00.0, NVIDIA GeForce RTX 3070 Ti, 12, 900, 8192, 44, 20.5, 300, 2100, 0, 290.00"
+        )
+        self.assertEqual(sampler.latest["0000:01:00.0"]["powerLimit"], 290.0)
+        sampler._store_nvidia(
+            "00000000:02:00.0, NVIDIA GeForce RTX 3070 Ti, 12, 900, 8192, 44, 20.5, 300, 2100, 0"
+        )
+        self.assertIsNone(sampler.latest["0000:02:00.0"]["powerLimit"])
+
+        with tempfile.TemporaryDirectory() as hwmon:
+            Path(hwmon, "power1_cap").write_text("355000000\n")
+            self.assertEqual(NAMESPACE["GpuSampler"]._hwmon_power_limit(hwmon), 355.0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -35,15 +35,21 @@ enum PowerSource {
     Rapl {
         /// energy_uj and max_energy_range_uj of each package.
         packages: Vec<(String, u64)>,
+        limit: Option<f64>,
         prev: Option<(Vec<u64>, Instant)>,
     },
-    Ppt(String),
+    Ppt {
+        path: String,
+        limit: Option<f64>,
+    },
     None,
 }
 
 impl PowerSource {
     fn find() -> Self {
         let mut packages = Vec::new();
+        let mut limit_sum = 0.0;
+        let mut have_limit = false;
         for zone in list_dir("/sys/class/powercap") {
             let base = format!("/sys/class/powercap/{zone}");
             let is_package = zone.matches(':').count() == 1
@@ -54,6 +60,10 @@ impl PowerSource {
                 let range = read_text(format!("{base}/max_energy_range_uj"))
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(0);
+                if let Some(w) = rapl_package_limit(&base) {
+                    limit_sum += w;
+                    have_limit = true;
+                }
                 packages.push((energy, range));
             }
         }
@@ -61,19 +71,34 @@ impl PowerSource {
             packages.sort();
             return PowerSource::Rapl {
                 packages,
+                limit: if have_limit { Some(round1(limit_sum)) } else { None },
                 prev: None,
             };
         }
         match apu_package_power() {
-            Some(path) => PowerSource::Ppt(path),
+            Some(path) => {
+                let limit = std::path::Path::new(&path)
+                    .parent()
+                    .and_then(|dir| dir.to_str())
+                    .and_then(apu_power_limit)
+                    .map(round1);
+                PowerSource::Ppt { path, limit }
+            }
             None => PowerSource::None,
+        }
+    }
+
+    fn limit(&self) -> Option<f64> {
+        match self {
+            PowerSource::Rapl { limit, .. } | PowerSource::Ppt { limit, .. } => *limit,
+            PowerSource::None => None,
         }
     }
 
     /// Package power in watts.
     fn watts(&mut self) -> Option<f64> {
         match self {
-            PowerSource::Rapl { packages, prev } => {
+            PowerSource::Rapl { packages, prev, .. } => {
                 let now = Instant::now();
                 let energy: Option<Vec<u64>> = packages
                     .iter()
@@ -98,10 +123,41 @@ impl PowerSource {
                 *prev = Some((energy, now));
                 watts
             }
-            PowerSource::Ppt(path) => pm::read_hwmon_f64(path).map(ppt_watts),
+            PowerSource::Ppt { path, .. } => pm::read_hwmon_f64(path).map(ppt_watts),
             PowerSource::None => None,
         }
     }
+}
+
+/// Sustained power limit for one RAPL package zone, in watts. Prefers the
+/// long-term PL1 constraint and falls back to its nominal max power when PL1
+/// is absent or set to a board's "unlimited" sentinel (above 1000 W).
+fn rapl_package_limit(base: &str) -> Option<f64> {
+    let idx = (0..4)
+        .find(|i| read_text(format!("{base}/constraint_{i}_name")).as_deref() == Some("long_term"))
+        .unwrap_or(0);
+    let plausible = |path: String| {
+        read_text(path)
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|uw| uw / 1e6)
+            .filter(|w| *w > 0.0 && *w <= 1000.0)
+    };
+    plausible(format!("{base}/constraint_{idx}_power_limit_uw"))
+        .or_else(|| plausible(format!("{base}/constraint_{idx}_max_power_uw")))
+}
+
+/// Package power cap reported beside an APU's PPT reading, in watts.
+fn apu_power_limit(hwmon: &str) -> Option<f64> {
+    for key in ["power1_cap", "power1_cap_default", "power1_cap_max"] {
+        let path = format!("{hwmon}/{key}");
+        if let Some(raw) = pm::read_hwmon_f64(&path) {
+            let watts = ppt_watts(raw);
+            if watts > 0.0 && watts <= 1000.0 {
+                return Some(watts);
+            }
+        }
+    }
+    None
 }
 
 /// Watts from an APU's PPT. hwmon reports microwatts, but amdgpu on some
@@ -420,6 +476,7 @@ impl CpuSampler {
             "efficiency": self.efficiency,
             "temp": temp,
             "power": power,
+            "powerLimit": self.power.limit(),
         })
     }
 }
@@ -442,5 +499,21 @@ mod tests {
         assert_eq!(energy_delta(200, 9_800, 10_000), 400);
         // Without a known range a backwards counter is a reset, not a spike.
         assert_eq!(energy_delta(200, 9_800, 0), 0);
+    }
+
+    #[test]
+    fn rapl_limit_prefers_pl1_and_skips_unlimited_sentinels() {
+        let dir = std::env::temp_dir().join(format!("omastats-rapl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("constraint_0_name"), "long_term\n").unwrap();
+        std::fs::write(dir.join("constraint_0_power_limit_uw"), "180000000\n").unwrap();
+        std::fs::write(dir.join("constraint_0_max_power_uw"), "65000000\n").unwrap();
+        let base = dir.to_string_lossy().to_string();
+        assert_eq!(rapl_package_limit(&base), Some(180.0));
+        // Boards with "Remove All Limits" report 4095 W; fall back to nominal max.
+        std::fs::write(dir.join("constraint_0_power_limit_uw"), "4095000000\n").unwrap();
+        assert_eq!(rapl_package_limit(&base), Some(65.0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

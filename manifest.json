@@ -85,7 +85,7 @@
         "key": "style",
         "type": "enum",
         "label": "Bar style",
-        "description": "Default look of each bar readout: graph, ring, figure (text), graph and figure (both), or ring and figure. The Settings page can override it per module; until either is set, CPU and GPU draw a graph, memory a ring, and disks a ring of space used.",
+        "description": "Default look of each bar readout: graph, ring, figure (text), graph and figure (both), or ring and figure. CPU and GPU can also show wattage (watts) or a wattage history graph and figure (graph-watts). The Settings page can override it per module; until either is set, CPU and GPU draw a graph, memory a ring, and disks a ring of space used.",
         "options": [
           "both",
           "graph",
@@ -198,7 +198,7 @@
         "key": "utilizationColors",
         "type": "boolean",
         "label": "Utilization colors",
-        "description": "Color bar utilization and the GPU tab's load and VRAM histories by grade.",
+        "description": "Color bar utilization, CPU/GPU wattage (against each device's power limit), and the GPU tab's load and VRAM histories by grade.",
         "defaultValue": false
       },
       {
