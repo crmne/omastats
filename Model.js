@@ -4,8 +4,8 @@
 // No state lives here — everything is a function of its arguments.
 
 var MODULES = [
-  { id: "cpu",     icon: "󰻠", short: "CPU", label: "CPU",     page: "CpuPage.qml",     graph: true,  ring: true },
-  { id: "gpu",     icon: "󰢮", short: "GPU", label: "GPU",     page: "GpuPage.qml",     graph: true,  ring: true },
+  { id: "cpu",     icon: "󰻠", short: "CPU", label: "CPU",     page: "CpuPage.qml",     graph: true,  ring: true, watts: true },
+  { id: "gpu",     icon: "󰢮", short: "GPU", label: "GPU",     page: "GpuPage.qml",     graph: true,  ring: true, watts: true },
   { id: "memory",  icon: "󰍛", short: "MEM", label: "Memory",  page: "MemoryPage.qml",  graph: true,  ring: true },
   { id: "disks",   icon: "󰋊", short: "DSK", label: "Disks",   page: "DisksPage.qml",   graph: true,  ring: true },
   { id: "network", icon: "󰛳", short: "NET", label: "Network", page: "NetworkPage.qml", graph: true,  ring: false },
@@ -718,18 +718,60 @@ function utilizationHistoryColors(values, settings, lightTheme) {
   return out
 }
 
+// Hardware-reported CPU power limit, or a TDP-class fallback from the model
+// name when the kernel exposes energy without a cap (for example AMD RAPL or
+// mobile APUs without power1_cap).
+function cpuPowerLimit(cpu) {
+  if (!cpu) return 0
+  if (finiteWatts(cpu.powerLimit) && Number(cpu.powerLimit) > 0) return Number(cpu.powerLimit)
+  var model = String(cpu.model || "")
+  if (!model) return 0
+  if (/\b(Threadripper|EPYC)\b/i.test(model)) return 280
+  if (/\b(\d{3,5}[A-Z]?U|\d{4}P|\d{3}V)\b/i.test(model)) return 28
+  if (/\b(\d{3,5}HX|HX\s+\d{3})\b/i.test(model)) return 90
+  if (/\b(\d{3,5}HS?)\b/i.test(model)) return 54
+  if (/\b(Ryzen\s+9|Core.*i9|Ultra\s+9)\b/i.test(model)) return 170
+  if (/\b(Ryzen\s+7|Core.*i7|Ultra\s+7)\b/i.test(model)) return 125
+  if (/\b(Ryzen\s+[35]|Core.*i[35]|Ultra\s+[35])\b/i.test(model)) return 88
+  return 0
+}
+
+// Power draw as a percentage of the device's reported power limit, or null
+// when either reading is unavailable.
+function powerPercent(watts, limit) {
+  if (!finiteWatts(watts)) return null
+  var max = Number(limit)
+  if (!isFinite(max) || max <= 0) return null
+  return clamp(Number(watts) / max * 100, 0, 100)
+}
+
+function powerHistoryColors(values, limit, settings, lightTheme) {
+  if (!flag(settings, "utilizationColors")) return []
+  var max = Number(limit)
+  if (!isFinite(max) || max <= 0) return []
+  var out = []
+  var list = Array.isArray(values) ? values : []
+  for (var i = 0; i < list.length; i++) {
+    out.push(utilizationColor(settings, powerPercent(list[i], max), lightTheme))
+  }
+  return out
+}
+
 // Bar readout looks: graph, ring, text (figure only), both (graph + figure),
-// ring-text (ring + figure).
-var STYLES = ["graph", "ring", "text", "both", "ring-text"]
+// ring-text (ring + figure), watts (wattage figure), graph-watts (wattage graph + figure).
+var STYLES = ["graph", "ring", "text", "both", "ring-text", "watts", "graph-watts"]
 
 function normalizeStyle(value) {
   var mode = String(value || "").toLowerCase().replace("+", "-").replace("_", "-")
   if (mode === "ringtext" || mode === "ring-figure") mode = "ring-text"
   if (mode === "graph-text") mode = "both"
+  if (mode === "wattage" || mode === "power") mode = "watts"
+  if (mode === "graph-wattage" || mode === "graph-power" || mode === "graphwatts") mode = "graph-watts"
   return STYLES.indexOf(mode) !== -1 ? mode : ""
 }
 
-// Style choices offered for one module: rings only where fullness means something.
+// Style choices offered for one module: rings only where fullness means something,
+// wattage only where the module reports power draw.
 function styleOptions(module) {
   var def = moduleDef(module)
   var out = []
@@ -747,7 +789,23 @@ function styleOptions(module) {
   out.push({ value: "text", label: "Figure" })
   if (def.graph) out.push({ value: "both", label: "Graph and figure" })
   if (def.ring) out.push({ value: "ring-text", label: "Ring and figure" })
+  if (def.watts) {
+    out.push({ value: "watts", label: "Wattage" })
+    if (def.graph) out.push({ value: "graph-watts", label: "Graph and wattage" })
+  }
   return out
+}
+
+// Fold a look onto one the module supports (for example, a VRAM readout
+// sharing a GPU's wattage look, or a non-power module inheriting a global style).
+function effectiveStyle(module, style) {
+  var mode = normalizeStyle(style) || "both"
+  var def = moduleDef(module)
+  if (!def.watts) {
+    if (mode === "watts") return "text"
+    if (mode === "graph-watts") return def.graph ? "both" : "text"
+  }
+  return mode
 }
 
 function isSaved(settings, key) {
@@ -760,15 +818,16 @@ function isSaved(settings, key) {
 function moduleStyle(settings, module) {
   var key = module + "Style"
   var global = normalizeStyle(settingValue(settings, "style")) || "both"
-  if (isSaved(settings, key)) return normalizeStyle(settings[key]) || global
-  if (isSaved(settings, "style")) return global
-  return normalizeStyle(SETTINGS[key]) || global
+  if (isSaved(settings, key)) return effectiveStyle(module, normalizeStyle(settings[key]) || global)
+  if (isSaved(settings, "style")) return effectiveStyle(module, global)
+  return effectiveStyle(module, normalizeStyle(SETTINGS[key]) || global)
 }
 
 // A disk readout's look folded onto picture / figure / both.
 function diskLook(style) {
   if (style === "ring") return "graph"
-  if (style === "ring-text") return "both"
+  if (style === "ring-text" || style === "graph-watts") return "both"
+  if (style === "watts") return "text"
   return normalizeStyle(style) || "both"
 }
 
@@ -1023,6 +1082,14 @@ function wattsText(watts) {
 function wattsParts(watts) {
   var text = wattsText(watts)
   return text ? { value: text.slice(0, -2), unit: "W" } : { value: "—", unit: "" }
+}
+
+// Bar-width-friendly wattage: "0W", "4.3W", "20W", "132W", or a dash when unavailable.
+function compactWatts(watts) {
+  if (!finiteWatts(watts)) return "\u2014"
+  var w = Number(watts)
+  if (Math.round(w * 10) === 0) return "0W"
+  return (w < 9.95 ? w.toFixed(1) : String(Math.round(w))) + "W"
 }
 
 // Bar-width-friendly clock, shown instead of a load figure by a card that
@@ -1414,7 +1481,7 @@ function linkSpeedText(iface) {
 
 function emptyHistory() {
   return {
-    cpuUser: [], cpuSystem: [], cpuTotal: [], gpu: [], gpus: {}, gpuMemory: { gpus: {} },
+    cpuUser: [], cpuSystem: [], cpuTotal: [], gpu: [], gpus: {}, gpuMemory: { gpus: {} }, gpuPower: { gpus: {} },
     memUsed: [], memPressure: [],
     netRx: [], netTx: [], diskRead: [], diskWrite: [], disks: {},
     battery: [], batteryCharging: [],

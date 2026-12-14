@@ -329,6 +329,85 @@ test("power readings read as watts", () => {
   assert.equal(model.wattsText(null), "");
   assert.equal(model.wattsText(undefined), "");
   assert.equal(model.wattsText("n/a"), "");
+  assert.equal(model.compactWatts(0), "0W");
+  assert.equal(model.compactWatts(0.04), "0W");
+  assert.equal(model.compactWatts(0.05), "0.1W");
+  assert.equal(model.compactWatts(4.26), "4.3W");
+  assert.equal(model.compactWatts(9.94), "9.9W");
+  assert.equal(model.compactWatts(9.95), "10W");
+  assert.equal(model.compactWatts(19.8), "20W");
+  assert.equal(model.compactWatts(132.4), "132W");
+  for (const missing of [null, undefined, "", -1, "n/a"]) assert.equal(model.compactWatts(missing), "—");
+});
+
+test("CPU and GPU bar looks include wattage options and other modules fold them safely", () => {
+  for (const id of ["cpu", "gpu"]) {
+    const options = plain(model.styleOptions(id));
+    assert.deepEqual(options.slice(-2), [
+      { value: "watts", label: "Wattage" },
+      { value: "graph-watts", label: "Graph and wattage" },
+    ]);
+  }
+  for (const id of ["memory", "disks", "network", "battery", "gpuMemory"]) {
+    const values = plain(model.styleOptions(id)).map(option => option.value);
+    assert.ok(!values.includes("watts") && !values.includes("graph-watts"), id);
+  }
+  assert.equal(model.normalizeStyle("watts"), "watts");
+  assert.equal(model.normalizeStyle("wattage"), "watts");
+  assert.equal(model.normalizeStyle("power"), "watts");
+  assert.equal(model.normalizeStyle("graph-watts"), "graph-watts");
+  assert.equal(model.normalizeStyle("graph+wattage"), "graph-watts");
+  assert.equal(model.normalizeStyle("graph_power"), "graph-watts");
+  assert.equal(model.normalizeStyle("graphwatts"), "graph-watts");
+
+  assert.equal(model.moduleStyle({ cpuStyle: "watts" }, "cpu"), "watts");
+  assert.equal(model.moduleStyle({ gpuStyle: "graph-watts" }, "gpu"), "graph-watts");
+  assert.equal(model.moduleStyle({ style: "watts" }, "memory"), "text");
+  assert.equal(model.moduleStyle({ style: "graph-watts" }, "memory"), "both");
+  assert.equal(model.moduleStyle({ style: "graph-watts" }, "battery"), "text");
+  assert.equal(model.effectiveStyle("gpuMemory", "watts"), "text");
+  assert.equal(model.effectiveStyle("gpuMemory", "graph-watts"), "both");
+  assert.equal(model.diskLook("watts"), "text");
+  assert.equal(model.diskLook("graph-watts"), "both");
+
+  const empty = plain(model.emptyHistory());
+  assert.deepEqual(empty.gpuPower, { gpus: {} });
+  const history = { gpu: [20, 22], gpus: { "0000:01:00.0": [120, 132] } };
+  assert.deepEqual(plain(model.gpuHistory(history, "0000:01:00.0")), [120, 132]);
+  assert.deepEqual(plain(model.gpuHistory(history, "")), [20, 22]);
+
+  // Power grading follows each device's reported power limit, with a CPU model
+  // fallback when the kernel omits a cap (as AMD RAPL and some APUs do).
+  assert.equal(model.cpuPowerLimit({ powerLimit: 180, model: "AMD Ryzen 5 5560U" }), 180);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "AMD Ryzen 5 5560U with Radeon Graphics" }), 28);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "AMD Ryzen 7 7840HS" }), 54);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "AMD Ryzen AI 9 HX 370" }), 90);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "AMD Ryzen 7 7700X 8-Core Processor" }), 125);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "AMD Ryzen 9 9950X" }), 170);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "AMD Ryzen Threadripper 7970X" }), 280);
+  // Intel's five-digit mobile models carry the same class suffixes.
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "Intel(R) Core(TM) i5-10210U CPU @ 1.60GHz" }), 28);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "12th Gen Intel(R) Core(TM) i7-12700H" }), 54);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "13th Gen Intel(R) Core(TM) i9-13900HX" }), 90);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "Intel(R) Core(TM) i7-14700F" }), 125);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "Intel(R) Core(TM) i9-14900K" }), 170);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "Virtual CPU" }), 0);
+  assert.equal(Math.round(model.powerPercent(20, 290)), 7);
+  assert.equal(Math.round(model.powerPercent(132, 200)), 66);
+  assert.equal(model.powerPercent(350, 290), 100);
+  for (const [w, lim] of [[null, 290], [20, null], [20, 0], [20, -1], [-5, 290]])
+    assert.equal(model.powerPercent(w, lim), null);
+  const enabled = { utilizationColors: true };
+  assert.deepEqual(
+    plain(model.powerHistoryColors([20, 100, 200, 260, null], 290, enabled)),
+    ["#72ca9b", "#759cd1", "#da9c6c", "#d67471", null]
+  );
+  assert.deepEqual(
+    plain(model.powerHistoryColors([20, 100, 200, 260], 290, enabled, true)),
+    ["#277944", "#3569aa", "#9c6019", "#af4444"]
+  );
+  assert.deepEqual(plain(model.powerHistoryColors([20, 100], 290, {})), []);
+  assert.deepEqual(plain(model.powerHistoryColors([20, 100], 0, enabled)), []);
 });
 
 test("bar label mode keeps inline and falls back to stacked letters", () => {
