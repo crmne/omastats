@@ -546,13 +546,14 @@ class PowerSource:
         now = time.monotonic() if now is None else now
         if self.cap_at is None or now - self.cap_at >= LIMIT_REFRESH:
             self.cap_at = now
+            cap = None
             if self.packages:
-                self.cap = rapl_limit([zone for zone, _ in self.packages])
+                cap = rapl_limit([zone for zone, _ in self.packages])
             elif self.ppt:
-                # A read that fails leaves the cap as it was.
                 cap = apu_power_limit(os.path.dirname(self.ppt))
-                if cap is not None:
-                    self.cap = round(cap, 1)
+            # A refresh that cannot read every cap leaves the last one.
+            if cap is not None:
+                self.cap = round(cap, 1)
         return self.cap
 
     def watts(self) -> float | None:

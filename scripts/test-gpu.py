@@ -344,6 +344,11 @@ class PowerLimitTests(unittest.TestCase):
             # The cap is read again only once LIMIT_REFRESH has passed.
             self.assertEqual(source.limit(100.0 + refresh - 1), 360.0)
             self.assertEqual(source.limit(100.0 + refresh), 60.0)
+            # A cap that cannot be read keeps the last total until it is back.
+            (zones[1] / "constraint_0_power_limit_uw").unlink()
+            self.assertEqual(source.limit(100.0 + refresh * 2), 60.0)
+            cap(zones[1], 45)
+            self.assertEqual(source.limit(100.0 + refresh * 3), 75.0)
 
     def test_nvidia_and_hwmon_power_limits_are_parsed(self):
         sampler = NAMESPACE["GpuSampler"].__new__(NAMESPACE["GpuSampler"])

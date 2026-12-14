@@ -98,7 +98,8 @@ impl PowerSource {
                 ..
             } => {
                 if due(limit_at) {
-                    *limit = rapl_limit(packages);
+                    // A refresh that cannot read every cap leaves the last total.
+                    *limit = rapl_limit(packages).or(*limit);
                     *limit_at = Some(now);
                 }
                 *limit
@@ -114,9 +115,7 @@ impl PowerSource {
                         .parent()
                         .and_then(|dir| dir.to_str())
                         .and_then(apu_power_limit);
-                    if let Some(cap) = cap {
-                        *limit = Some(round1(cap));
-                    }
+                    *limit = cap.map(round1).or(*limit);
                     *limit_at = Some(now);
                 }
                 *limit
@@ -594,6 +593,12 @@ mod tests {
         // The cap is read again only once LIMIT_REFRESH has passed.
         assert_eq!(source.limit(start + LIMIT_REFRESH - Duration::from_secs(1)), Some(360.0));
         assert_eq!(source.limit(start + LIMIT_REFRESH), Some(60.0));
+        // A cap that cannot be read keeps the last total until it is back.
+        let lost = dir.join("package-1").join("constraint_0_power_limit_uw");
+        std::fs::remove_file(lost).unwrap();
+        assert_eq!(source.limit(start + LIMIT_REFRESH * 2), Some(60.0));
+        cap("package-1", 45);
+        assert_eq!(source.limit(start + LIMIT_REFRESH * 3), Some(75.0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
