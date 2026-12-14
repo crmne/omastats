@@ -249,7 +249,7 @@ Setup → Plugins:
 | Key                       | Default                                   | Meaning                                                   |
 |---------------------------|-------------------------------------------|-----------------------------------------------------------|
 | `modules`                 | `cpu,memory,network,gpu,disks`            | Bar readouts, in order: `cpu gpu memory disks network sensors battery` |
-| `style`                   | `both`                                    | Default look of a readout: `graph`, `ring`, `text`, `both` (graph and figure), or `ring-text` |
+| `style`                   | `both`                                    | Default look of a readout: `graph`, `ring`, `text`, `both` (graph and figure), `ring-text`, or the CPU and GPU wattage looks `watts` and `graph-watts` (other readouts then show `text`, or `both` where they have a graph) |
 | `cpuStyle` … `batteryStyle` | CPU and GPU `graph`, memory `ring`, disks `graph`, others *(inherit)* | Per-module override of `style`. CPU and GPU also accept `watts` (wattage figure) and `graph-watts` (wattage history graph and figure). Until either is saved, the defaults shown apply; a bar whose `style` was saved before 1.8 keeps it for every module |
 | `tabs`                    | `cpu,gpu,memory,disks,network,sensors,power` | Tabs shown in the panel; `battery` reads as `power`  |
 | `graphWidth`              | `36`                                      | Width of each mini graph in the bar                       |

@@ -91,7 +91,9 @@
           "graph",
           "ring",
           "text",
-          "ring-text"
+          "ring-text",
+          "watts",
+          "graph-watts"
         ],
         "defaultValue": "both"
       },

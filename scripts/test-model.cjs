@@ -385,6 +385,12 @@ test("CPU and GPU bar looks include wattage options and other modules fold them 
   assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "AMD Ryzen 7 7700X 8-Core Processor" }), 125);
   assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "AMD Ryzen 9 9950X" }), 170);
   assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "AMD Ryzen Threadripper 7970X" }), 280);
+  // Intel's five-digit mobile models carry the same class suffixes.
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "Intel(R) Core(TM) i5-10210U CPU @ 1.60GHz" }), 28);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "12th Gen Intel(R) Core(TM) i7-12700H" }), 54);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "13th Gen Intel(R) Core(TM) i9-13900HX" }), 90);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "Intel(R) Core(TM) i7-14700F" }), 125);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "Intel(R) Core(TM) i9-14900K" }), 170);
   assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "Virtual CPU" }), 0);
   assert.equal(Math.round(model.powerPercent(20, 290)), 7);
   assert.equal(Math.round(model.powerPercent(132, 200)), 66);

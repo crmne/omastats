@@ -727,9 +727,9 @@ function cpuPowerLimit(cpu) {
   var model = String(cpu.model || "")
   if (!model) return 0
   if (/\b(Threadripper|EPYC)\b/i.test(model)) return 280
-  if (/\b(\d{3,4}[A-Z]?U|\d{4}P|\d{3}V)\b/i.test(model)) return 28
-  if (/\b(\d{3,4}HX|HX\s+\d{3})\b/i.test(model)) return 90
-  if (/\b(\d{3,4}HS?)\b/i.test(model)) return 54
+  if (/\b(\d{3,5}[A-Z]?U|\d{4}P|\d{3}V)\b/i.test(model)) return 28
+  if (/\b(\d{3,5}HX|HX\s+\d{3})\b/i.test(model)) return 90
+  if (/\b(\d{3,5}HS?)\b/i.test(model)) return 54
   if (/\b(Ryzen\s+9|Core.*i9|Ultra\s+9)\b/i.test(model)) return 170
   if (/\b(Ryzen\s+7|Core.*i7|Ultra\s+7)\b/i.test(model)) return 125
   if (/\b(Ryzen\s+[35]|Core.*i[35]|Ultra\s+[35])\b/i.test(model)) return 88

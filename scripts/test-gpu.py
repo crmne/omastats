@@ -317,6 +317,34 @@ class PowerLimitTests(unittest.TestCase):
             (base / "constraint_0_power_limit_uw").write_text("4095000000\n")
             self.assertEqual(NAMESPACE["rapl_package_limit"](str(base)), 65.0)
 
+    def test_rapl_limit_needs_every_package_and_follows_a_changed_cap(self):
+        with tempfile.TemporaryDirectory() as root:
+            zones = [Path(root, "package-0"), Path(root, "package-1")]
+            for zone in zones:
+                zone.mkdir()
+                (zone / "constraint_0_name").write_text("long_term\n")
+
+            def cap(zone, watts):
+                (zone / "constraint_0_power_limit_uw").write_text(f"{watts * 1_000_000}\n")
+
+            names = [str(zone) for zone in zones]
+            cap(zones[0], 180)
+            # One package without a cap leaves the machine's total unknown.
+            self.assertIsNone(NAMESPACE["rapl_limit"](names))
+            cap(zones[1], 180)
+            self.assertEqual(NAMESPACE["rapl_limit"](names), 360.0)
+
+            with patch.dict(NAMESPACE, {"list_dir": lambda path: [], "apu_package_power": lambda: None}):
+                source = NAMESPACE["PowerSource"]()
+            source.packages = [(name, 0) for name in names]
+            refresh = NAMESPACE["LIMIT_REFRESH"]
+            self.assertEqual(source.limit(100.0), 360.0)
+            cap(zones[0], 30)
+            cap(zones[1], 30)
+            # The cap is read again only once LIMIT_REFRESH has passed.
+            self.assertEqual(source.limit(100.0 + refresh - 1), 360.0)
+            self.assertEqual(source.limit(100.0 + refresh), 60.0)
+
     def test_nvidia_and_hwmon_power_limits_are_parsed(self):
         sampler = NAMESPACE["GpuSampler"].__new__(NAMESPACE["GpuSampler"])
         sampler.lock = NAMESPACE["threading"].Lock()

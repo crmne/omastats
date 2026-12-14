@@ -442,7 +442,7 @@ class CpuSampler:
             "efficiency": self.static["efficiency"],
             "temp": temp,
             "power": self.power.watts(),
-            "powerLimit": self.power.limit,
+            "powerLimit": self.power.limit(),
         }
 
 
@@ -497,6 +497,14 @@ def rapl_package_limit(base: str) -> float | None:
     return None
 
 
+def rapl_limit(zones: list[str]) -> float | None:
+    """Combined cap of the RAPL packages, in watts, only when every package
+    reports one: a partial sum would pass for a lower limit than the machine
+    has."""
+    caps = [rapl_package_limit(zone) for zone in zones]
+    return None if any(cap is None for cap in caps) else round(sum(caps), 1)
+
+
 def apu_power_limit(hwmon: str) -> float | None:
     """Package power cap reported beside an APU's PPT reading, in watts."""
     for key in ("power1_cap", "power1_cap_default", "power1_cap_max"):
@@ -508,6 +516,11 @@ def apu_power_limit(hwmon: str) -> float | None:
     return None
 
 
+# How often the package power cap is read again: firmware and power profiles
+# change it while the sampler runs.
+LIMIT_REFRESH = 10.0
+
+
 class PowerSource:
     """CPU package power. RAPL energy counters are the direct reading, but the
     kernel makes them root-only unless a udev rule opens them. An AMD APU's
@@ -515,33 +528,37 @@ class PowerSource:
     so that stands in for RAPL there."""
 
     def __init__(self) -> None:
+        # Zone directory and max_energy_range_uj of each package.
         self.packages: list[tuple[str, int]] = []
         self.prev: tuple[list[int], float] | None = None
-        limit_sum = 0.0
-        have_limit = False
+        self.cap: float | None = None
+        self.cap_at: float | None = None
         for zone in sorted(list_dir("/sys/class/powercap")):
             base = f"/sys/class/powercap/{zone}"
             if zone.count(":") != 1 or not read_text(f"{base}/name").startswith("package"):
                 continue
             if os.access(f"{base}/energy_uj", os.R_OK):
-                limit = rapl_package_limit(base)
-                if limit is not None:
-                    limit_sum += limit
-                    have_limit = True
-                self.packages.append((f"{base}/energy_uj", read_int(f"{base}/max_energy_range_uj", 0) or 0))
+                self.packages.append((base, read_int(f"{base}/max_energy_range_uj", 0) or 0))
         self.ppt = None if self.packages else apu_package_power()
-        if self.packages:
-            self.limit: float | None = round(limit_sum, 1) if have_limit else None
-        elif self.ppt:
-            cap = apu_power_limit(os.path.dirname(self.ppt))
-            self.limit = round(cap, 1) if cap is not None else None
-        else:
-            self.limit = None
+
+    def limit(self, now: float | None = None) -> float | None:
+        """The package power cap in watts, read again every LIMIT_REFRESH."""
+        now = time.monotonic() if now is None else now
+        if self.cap_at is None or now - self.cap_at >= LIMIT_REFRESH:
+            self.cap_at = now
+            if self.packages:
+                self.cap = rapl_limit([zone for zone, _ in self.packages])
+            elif self.ppt:
+                # A read that fails leaves the cap as it was.
+                cap = apu_power_limit(os.path.dirname(self.ppt))
+                if cap is not None:
+                    self.cap = round(cap, 1)
+        return self.cap
 
     def watts(self) -> float | None:
         if self.packages:
             now = time.monotonic()
-            energy = [read_int(path) for path, _ in self.packages]
+            energy = [read_int(f"{zone}/energy_uj") for zone, _ in self.packages]
             if any(value is None for value in energy):
                 return None
             watts = None
