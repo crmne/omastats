@@ -223,7 +223,7 @@ function persistenceHost(savedEntry, slotSettings, withConfig = true) {
   Object.defineProperty(widget, "savedSettings", { get: () => withConfig
     ? model.savedBarSettings({ layout: { right: [entry] } }, widget.moduleName, null) : null });
   const source = fs.readFileSync(path.join(__dirname, "../OmaStatsWidget.qml"), "utf8");
-  for (const name of ["persist", "restoreSavedSettings", "adoptStableSettings"]) {
+  for (const name of ["persist", "restoreSavedSettings"]) {
     const code = source.match(new RegExp(`^  function ${name}\\([\\s\\S]*?^  }`, "m"));
     assert.ok(code, `widget function ${name} is missing`);
     vm.runInContext(code[0], widget);
@@ -266,15 +266,15 @@ test("shells without a saved bar config still persist inline settings", () => {
   assert.equal(widget.settings.graphWidth, 48);
 });
 
-test("the widget saves a legacy disk choice under the drive's id", () => {
+test("a legacy disk choice reads as this machine's drive and is not rewritten", () => {
   const kioxia = "nvme-KIOXIA-EXCERIA_G3_SSD_YFWKS0TJZ3TS";
   const initial = { id: "crmne.omastats", barDisks: "nvme0n1:used", disksSource: "all", graphWidth: 36 };
   const { widget, savedEntry } = persistenceHost(initial, initial);
   widget.service = { snapshot: { disks: { perDisk: { nvme0n1: { id: kioxia } } } } };
-  widget.adoptStableSettings();
-  assert.equal(savedEntry().barDisks, `${kioxia}:used`);
+  assert.deepEqual(plain(model.barDiskReadouts(widget.service.snapshot, widget.settings)), [{ disk: "nvme0n1", show: "used" }]);
+  widget.persist("graphWidth", 48);
+  assert.equal(savedEntry().barDisks, "nvme0n1:used");
   assert.equal(savedEntry().disksSource, "all");
-  assert.equal(savedEntry().graphWidth, 36);
 });
 
 test("settings written but not yet in shell.json stay saved until the file shows them", () => {
@@ -354,6 +354,56 @@ test("bar choices synced from another machine fall back to this one's devices", 
   assert.deepEqual(plain(model.barDisksHere(snapshot, mixed)), plain(model.barDisks(mixed)));
   assert.deepEqual(plain(model.barDisksHere({}, synced)), plain(model.barDisks(synced)));
   assert.deepEqual(plain(model.barDisksHere(snapshot, { barDisks: "none" })), []);
+});
+
+test("one shared barDisks shows every machine its own drives", () => {
+  const samsung = "nvme-Samsung_SSD_970_EVO_Plus_1TB_S4EWNF0M921645X";
+  const kioxia = "nvme-KIOXIA-EXCERIA_G3_SSD_YFWKS0TJZ3TS";
+  const micron = "nvme-MTFDKBA1T0QFM-1BD1AABGB_24264A3B463F";
+  const evo960 = "nvme-Samsung_SSD_960_EVO_500GB_S3EUNB0J406480D";
+  const shared = { barDisks: `${samsung}:used,${kioxia}:used,${micron}:used,${evo960}:used` };
+  const desktop = { disks: { perDisk: { nvme0n1: { id: kioxia }, nvme1n1: { id: samsung }, sda: { id: "ata-CT2000MX500SSD1" } } } };
+  const laptop = { disks: { perDisk: { nvme0n1: { id: micron }, sda: { id: "usb-Micron_CT2000X6SSD9-0:0" } } } };
+  const other = { disks: { perDisk: { nvme0n1: { id: evo960 } } } };
+  assert.deepEqual(plain(model.barDiskReadouts(desktop, shared)),
+    [{ disk: "nvme1n1", show: "used" }, { disk: "nvme0n1", show: "used" }]);
+  assert.deepEqual(plain(model.barDiskReadouts(laptop, shared)), [{ disk: "nvme0n1", show: "used" }]);
+  assert.deepEqual(plain(model.barDiskReadouts(other, shared)), [{ disk: "nvme0n1", show: "used" }]);
+  // A machine with none of the drives gets one readout for all of its disks.
+  assert.deepEqual(plain(model.barDiskReadouts({ disks: { perDisk: { sda: { id: "ata-x" } } } }, shared)),
+    [{ disk: "all", show: "used" }]);
+  // Before the first sample no drive is known, so none is drawn as a placeholder.
+  assert.deepEqual(plain(model.barDiskReadouts({}, shared)), []);
+  assert.deepEqual(plain(model.barDiskReadouts(null, { barDisks: "all:speed," + samsung })), [{ disk: "all", show: "speed" }]);
+  assert.deepEqual(plain(model.barDiskReadouts({}, {})), [{ disk: "all", show: "used" }]);
+  // A kernel name means that machine's own drive.
+  assert.deepEqual(plain(model.barDiskReadouts(laptop, { barDisks: "nvme0n1:both" })), [{ disk: "nvme0n1", show: "both" }]);
+  // Edits on one machine keep the entries for drives it does not have.
+  assert.deepEqual(plain(model.barDisksElsewhere(laptop, shared)),
+    [{ disk: samsung, show: "used" }, { disk: kioxia, show: "used" }, { disk: evo960, show: "used" }]);
+  assert.deepEqual(plain(model.barDisksElsewhere({}, shared)), []);
+  assert.deepEqual(plain(model.barDisksElsewhere(laptop, {})), []);
+});
+
+test("the widget never writes device ids back to a shared shell.json", () => {
+  const widget = fs.readFileSync(path.join(__dirname, "../OmaStatsWidget.qml"), "utf8");
+  assert.doesNotMatch(widget, /Model\.stableSettings\(/);
+  assert.doesNotMatch(widget, /adoptStableSettings/);
+  // Old driver-only sensor ids still find their device, in memory.
+  const snapshot = { sensors: { temps: [{ id: "nvme@0000:02:00.0/temp1" }] } };
+  assert.equal(model.settingValue(model.withStableSettings({ barSensors: "nvme/temp1" }, snapshot), "barSensors"),
+    "nvme@0000:02:00.0/temp1");
+});
+
+test("a shared discrete GPU choice suits a dGPU desktop, an APU laptop and a machine without a GPU", () => {
+  const nvidia = { id: "0000:01:00.0", vendor: "nvidia", util: 12 };
+  const radeon = { id: "0000:01:00.0", vendor: "amd", integrated: false, util: 0 };
+  const apu = { id: "0000:c4:00.0", vendor: "amd", integrated: true, util: 2 };
+  assert.deepEqual(plain(model.selectedGpus({ gpus: [nvidia] }, "discrete")), [nvidia]);
+  assert.deepEqual(plain(model.selectedGpus({ gpus: [radeon] }, "discrete")), [radeon]);
+  assert.deepEqual(plain(model.selectedGpus({ gpus: [apu] }, "discrete")), [apu]);
+  assert.deepEqual(plain(model.selectedGpus({ gpus: [] }, "discrete")), []);
+  assert.deepEqual(plain(model.selectedGpus({}, "discrete")), []);
 });
 
 test("volumes group as internal, external and network, keyed by drive", () => {

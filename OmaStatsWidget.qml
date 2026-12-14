@@ -27,21 +27,10 @@ Panel {
   // entry carries its own PCI address and bar tag.
   readonly property var gpuReadouts: Model.selectedGpus(service ? service.snapshot : ({}), barGpus)
   // Likewise the disks module: one readout per entry in barDisks, each saved
-  // by the drive's id and shown under its current kernel name. A device that
-  // has gone away is dropped once the sampler has reported any disk.
-  readonly property var diskReadouts: {
-    var snapshot = service ? service.snapshot : null
-    var perDisk = snapshot && snapshot.disks ? (snapshot.disks.perDisk || {}) : {}
-    var known = Object.keys(perDisk).length > 0
-    var list = Model.barDisksHere(snapshot, settings)
-    var out = []
-    for (var i = 0; i < list.length; i++) {
-      var name = Model.resolveDisk(snapshot, list[i].disk)
-      if (name === "" && known) continue
-      out.push({ disk: name || list[i].disk, show: list[i].show })
-    }
-    return out
-  }
+  // by the drive's id and shown under its current kernel name. Drives this
+  // machine lacks are skipped, so a shell.json shared between machines can
+  // list all of their drives.
+  readonly property var diskReadouts: Model.barDiskReadouts(service ? service.snapshot : null, settings)
   readonly property var barModules: {
     var out = []
     for (var i = 0; i < configuredModules.length; i++) {
@@ -250,16 +239,11 @@ Panel {
     }
   }
 
-  // Disks and sensors saved by kernel name or hwmon driver alone can point at
-  // another device after a reboot. Once the sampler reports identities,
-  // save those instead.
-  readonly property var stableSettings: Model.stableSettings(settings, service ? service.snapshot : null)
-  onStableSettingsChanged: if (stableSettings) Qt.callLater(adoptStableSettings)
-
-  function adoptStableSettings() {
-    var changes = Model.stableSettings(settings, service ? service.snapshot : null)
-    for (var key in changes) persist(key, changes[key])
-  }
+  // Sensors saved by hwmon driver alone before 1.5 read as the device they
+  // now map to. This stays in memory: shell.json may be shared with other
+  // machines, where the same old id names another device.
+  readonly property string barSensorIds: String(Model.settingValue(
+    Model.withStableSettings({ barSensors: barSensors }, service ? service.snapshot : null), "barSensors") || "cpu")
 
   function resetSettings() {
     persist("gpuTabVersion", 1)
@@ -332,7 +316,7 @@ Panel {
         temperatureUnit: root.temperatureUnit
         disksSource: modelData.disk || "all"
         diskShow: modelData.diskShow || "speed"
-        barSensors: root.barSensors
+        barSensors: root.barSensorIds
         settings: root.settings
         labelMode: root.barLabels
         onActivated: function(id, button) {
