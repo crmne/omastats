@@ -172,7 +172,7 @@ Column {
     Text {
       textFormat: Text.PlainText
       width: parent.width
-      text: "Readouts shown in the bar, in this order. Each can show a mini graph, a figure, or both."
+      text: "Readouts shown in the bar, in this order. Each can show a mini graph, a figure, or both. With every readout off, the bar shows just a CPU icon."
       color: root.foreground
       opacity: 0.55
       font.family: root.fontFamily

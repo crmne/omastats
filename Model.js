@@ -811,6 +811,15 @@ function parseTabs(raw) {
   return out
 }
 
+// True when the bar's module list was saved empty, as when every readout is
+// switched off on the Settings page: the bar then shows only the CPU glyph.
+// An unset list means the defaults, not an empty bar.
+function barIconOnly(settings) {
+  var raw = settings ? settings.modules : undefined
+  if (raw === undefined || raw === null) return false
+  return parseModules(raw).length === 0
+}
+
 function parseModules(raw) {
   var text = Array.isArray(raw) ? raw.join(",") : String(raw || "")
   var parts = text.toLowerCase().split(/[\s,;]+/)
