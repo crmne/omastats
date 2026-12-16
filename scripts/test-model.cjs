@@ -223,7 +223,7 @@ function persistenceHost(savedEntry, slotSettings, withConfig = true) {
   Object.defineProperty(widget, "savedSettings", { get: () => withConfig
     ? model.savedBarSettings({ layout: { right: [entry] } }, widget.moduleName, null) : null });
   const source = fs.readFileSync(path.join(__dirname, "../OmaStatsWidget.qml"), "utf8");
-  for (const name of ["persist", "restoreSavedSettings", "adoptStableSettings"]) {
+  for (const name of ["persist", "restoreSavedSettings"]) {
     const code = source.match(new RegExp(`^  function ${name}\\([\\s\\S]*?^  }`, "m"));
     assert.ok(code, `widget function ${name} is missing`);
     vm.runInContext(code[0], widget);
@@ -266,15 +266,15 @@ test("shells without a saved bar config still persist inline settings", () => {
   assert.equal(widget.settings.graphWidth, 48);
 });
 
-test("the widget saves a legacy disk choice under the drive's id", () => {
+test("a legacy disk choice reads as this machine's drive and is not rewritten", () => {
   const kioxia = "nvme-KIOXIA-EXCERIA_G3_SSD_YFWKS0TJZ3TS";
   const initial = { id: "crmne.omastats", barDisks: "nvme0n1:used", disksSource: "all", graphWidth: 36 };
   const { widget, savedEntry } = persistenceHost(initial, initial);
   widget.service = { snapshot: { disks: { perDisk: { nvme0n1: { id: kioxia } } } } };
-  widget.adoptStableSettings();
-  assert.equal(savedEntry().barDisks, `${kioxia}:used`);
+  assert.deepEqual(plain(model.barDiskReadouts(widget.service.snapshot, widget.settings)), [{ disk: "nvme0n1", show: "used" }]);
+  widget.persist("graphWidth", 48);
+  assert.equal(savedEntry().barDisks, "nvme0n1:used");
   assert.equal(savedEntry().disksSource, "all");
-  assert.equal(savedEntry().graphWidth, 36);
 });
 
 test("settings written but not yet in shell.json stay saved until the file shows them", () => {
@@ -329,6 +329,85 @@ test("power readings read as watts", () => {
   assert.equal(model.wattsText(null), "");
   assert.equal(model.wattsText(undefined), "");
   assert.equal(model.wattsText("n/a"), "");
+  assert.equal(model.compactWatts(0), "0W");
+  assert.equal(model.compactWatts(0.04), "0W");
+  assert.equal(model.compactWatts(0.05), "0.1W");
+  assert.equal(model.compactWatts(4.26), "4.3W");
+  assert.equal(model.compactWatts(9.94), "9.9W");
+  assert.equal(model.compactWatts(9.95), "10W");
+  assert.equal(model.compactWatts(19.8), "20W");
+  assert.equal(model.compactWatts(132.4), "132W");
+  for (const missing of [null, undefined, "", -1, "n/a"]) assert.equal(model.compactWatts(missing), "—");
+});
+
+test("CPU and GPU bar looks include wattage options and other modules fold them safely", () => {
+  for (const id of ["cpu", "gpu"]) {
+    const options = plain(model.styleOptions(id));
+    assert.deepEqual(options.slice(-2), [
+      { value: "watts", label: "Wattage" },
+      { value: "graph-watts", label: "Graph and wattage" },
+    ]);
+  }
+  for (const id of ["memory", "disks", "network", "battery", "gpuMemory"]) {
+    const values = plain(model.styleOptions(id)).map(option => option.value);
+    assert.ok(!values.includes("watts") && !values.includes("graph-watts"), id);
+  }
+  assert.equal(model.normalizeStyle("watts"), "watts");
+  assert.equal(model.normalizeStyle("wattage"), "watts");
+  assert.equal(model.normalizeStyle("power"), "watts");
+  assert.equal(model.normalizeStyle("graph-watts"), "graph-watts");
+  assert.equal(model.normalizeStyle("graph+wattage"), "graph-watts");
+  assert.equal(model.normalizeStyle("graph_power"), "graph-watts");
+  assert.equal(model.normalizeStyle("graphwatts"), "graph-watts");
+
+  assert.equal(model.moduleStyle({ cpuStyle: "watts" }, "cpu"), "watts");
+  assert.equal(model.moduleStyle({ gpuStyle: "graph-watts" }, "gpu"), "graph-watts");
+  assert.equal(model.moduleStyle({ style: "watts" }, "memory"), "text");
+  assert.equal(model.moduleStyle({ style: "graph-watts" }, "memory"), "both");
+  assert.equal(model.moduleStyle({ style: "graph-watts" }, "battery"), "text");
+  assert.equal(model.effectiveStyle("gpuMemory", "watts"), "text");
+  assert.equal(model.effectiveStyle("gpuMemory", "graph-watts"), "both");
+  assert.equal(model.diskLook("watts"), "text");
+  assert.equal(model.diskLook("graph-watts"), "both");
+
+  const empty = plain(model.emptyHistory());
+  assert.deepEqual(empty.gpuPower, { gpus: {} });
+  const history = { gpu: [20, 22], gpus: { "0000:01:00.0": [120, 132] } };
+  assert.deepEqual(plain(model.gpuHistory(history, "0000:01:00.0")), [120, 132]);
+  assert.deepEqual(plain(model.gpuHistory(history, "")), [20, 22]);
+
+  // Power grading follows each device's reported power limit, with a CPU model
+  // fallback when the kernel omits a cap (as AMD RAPL and some APUs do).
+  assert.equal(model.cpuPowerLimit({ powerLimit: 180, model: "AMD Ryzen 5 5560U" }), 180);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "AMD Ryzen 5 5560U with Radeon Graphics" }), 28);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "AMD Ryzen 7 7840HS" }), 54);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "AMD Ryzen AI 9 HX 370" }), 90);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "AMD Ryzen 7 7700X 8-Core Processor" }), 125);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "AMD Ryzen 9 9950X" }), 170);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "AMD Ryzen Threadripper 7970X" }), 280);
+  // Intel's five-digit mobile models carry the same class suffixes.
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "Intel(R) Core(TM) i5-10210U CPU @ 1.60GHz" }), 28);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "12th Gen Intel(R) Core(TM) i7-12700H" }), 54);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "13th Gen Intel(R) Core(TM) i9-13900HX" }), 90);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "Intel(R) Core(TM) i7-14700F" }), 125);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "Intel(R) Core(TM) i9-14900K" }), 170);
+  assert.equal(model.cpuPowerLimit({ powerLimit: null, model: "Virtual CPU" }), 0);
+  assert.equal(Math.round(model.powerPercent(20, 290)), 7);
+  assert.equal(Math.round(model.powerPercent(132, 200)), 66);
+  assert.equal(model.powerPercent(350, 290), 100);
+  for (const [w, lim] of [[null, 290], [20, null], [20, 0], [20, -1], [-5, 290]])
+    assert.equal(model.powerPercent(w, lim), null);
+  const enabled = { utilizationColors: true };
+  assert.deepEqual(
+    plain(model.powerHistoryColors([20, 100, 200, 260, null], 290, enabled)),
+    ["#72ca9b", "#759cd1", "#da9c6c", "#d67471", null]
+  );
+  assert.deepEqual(
+    plain(model.powerHistoryColors([20, 100, 200, 260], 290, enabled, true)),
+    ["#277944", "#3569aa", "#9c6019", "#af4444"]
+  );
+  assert.deepEqual(plain(model.powerHistoryColors([20, 100], 290, {})), []);
+  assert.deepEqual(plain(model.powerHistoryColors([20, 100], 0, enabled)), []);
 });
 
 test("bar label mode keeps inline and falls back to stacked letters", () => {
@@ -354,6 +433,56 @@ test("bar choices synced from another machine fall back to this one's devices", 
   assert.deepEqual(plain(model.barDisksHere(snapshot, mixed)), plain(model.barDisks(mixed)));
   assert.deepEqual(plain(model.barDisksHere({}, synced)), plain(model.barDisks(synced)));
   assert.deepEqual(plain(model.barDisksHere(snapshot, { barDisks: "none" })), []);
+});
+
+test("one shared barDisks shows every machine its own drives", () => {
+  const samsung = "nvme-Samsung_SSD_970_EVO_Plus_1TB_S4EWNF0M921645X";
+  const kioxia = "nvme-KIOXIA-EXCERIA_G3_SSD_YFWKS0TJZ3TS";
+  const micron = "nvme-MTFDKBA1T0QFM-1BD1AABGB_24264A3B463F";
+  const evo960 = "nvme-Samsung_SSD_960_EVO_500GB_S3EUNB0J406480D";
+  const shared = { barDisks: `${samsung}:used,${kioxia}:used,${micron}:used,${evo960}:used` };
+  const desktop = { disks: { perDisk: { nvme0n1: { id: kioxia }, nvme1n1: { id: samsung }, sda: { id: "ata-CT2000MX500SSD1" } } } };
+  const laptop = { disks: { perDisk: { nvme0n1: { id: micron }, sda: { id: "usb-Micron_CT2000X6SSD9-0:0" } } } };
+  const other = { disks: { perDisk: { nvme0n1: { id: evo960 } } } };
+  assert.deepEqual(plain(model.barDiskReadouts(desktop, shared)),
+    [{ disk: "nvme1n1", show: "used" }, { disk: "nvme0n1", show: "used" }]);
+  assert.deepEqual(plain(model.barDiskReadouts(laptop, shared)), [{ disk: "nvme0n1", show: "used" }]);
+  assert.deepEqual(plain(model.barDiskReadouts(other, shared)), [{ disk: "nvme0n1", show: "used" }]);
+  // A machine with none of the drives gets one readout for all of its disks.
+  assert.deepEqual(plain(model.barDiskReadouts({ disks: { perDisk: { sda: { id: "ata-x" } } } }, shared)),
+    [{ disk: "all", show: "used" }]);
+  // Before the first sample no drive is known, so none is drawn as a placeholder.
+  assert.deepEqual(plain(model.barDiskReadouts({}, shared)), []);
+  assert.deepEqual(plain(model.barDiskReadouts(null, { barDisks: "all:speed," + samsung })), [{ disk: "all", show: "speed" }]);
+  assert.deepEqual(plain(model.barDiskReadouts({}, {})), [{ disk: "all", show: "used" }]);
+  // A kernel name means that machine's own drive.
+  assert.deepEqual(plain(model.barDiskReadouts(laptop, { barDisks: "nvme0n1:both" })), [{ disk: "nvme0n1", show: "both" }]);
+  // Edits on one machine keep the entries for drives it does not have.
+  assert.deepEqual(plain(model.barDisksElsewhere(laptop, shared)),
+    [{ disk: samsung, show: "used" }, { disk: kioxia, show: "used" }, { disk: evo960, show: "used" }]);
+  assert.deepEqual(plain(model.barDisksElsewhere({}, shared)), []);
+  assert.deepEqual(plain(model.barDisksElsewhere(laptop, {})), []);
+});
+
+test("the widget never writes device ids back to a shared shell.json", () => {
+  const widget = fs.readFileSync(path.join(__dirname, "../OmaStatsWidget.qml"), "utf8");
+  assert.doesNotMatch(widget, /Model\.stableSettings\(/);
+  assert.doesNotMatch(widget, /adoptStableSettings/);
+  // Old driver-only sensor ids still find their device, in memory.
+  const snapshot = { sensors: { temps: [{ id: "nvme@0000:02:00.0/temp1" }] } };
+  assert.equal(model.settingValue(model.withStableSettings({ barSensors: "nvme/temp1" }, snapshot), "barSensors"),
+    "nvme@0000:02:00.0/temp1");
+});
+
+test("a shared discrete GPU choice suits a dGPU desktop, an APU laptop and a machine without a GPU", () => {
+  const nvidia = { id: "0000:01:00.0", vendor: "nvidia", util: 12 };
+  const radeon = { id: "0000:01:00.0", vendor: "amd", integrated: false, util: 0 };
+  const apu = { id: "0000:c4:00.0", vendor: "amd", integrated: true, util: 2 };
+  assert.deepEqual(plain(model.selectedGpus({ gpus: [nvidia] }, "discrete")), [nvidia]);
+  assert.deepEqual(plain(model.selectedGpus({ gpus: [radeon] }, "discrete")), [radeon]);
+  assert.deepEqual(plain(model.selectedGpus({ gpus: [apu] }, "discrete")), [apu]);
+  assert.deepEqual(plain(model.selectedGpus({ gpus: [] }, "discrete")), []);
+  assert.deepEqual(plain(model.selectedGpus({}, "discrete")), []);
 });
 
 test("volumes group as internal, external and network, keyed by drive", () => {
@@ -613,4 +742,68 @@ test("history and mirror bars sit on device pixels at a fractional scale", () =>
     if (r.series === 0) assert.equal(r.y + r.height, mirror.mid);
     else assert.equal(r.y, mirror.mid + layout.line);
   }
+});
+
+test("an emptied bar module list shows only the icon, an unset one the defaults", () => {
+  assert.equal(model.barIconOnly({ modules: "" }), true);
+  assert.equal(model.barIconOnly({ modules: " , " }), true);
+  assert.equal(model.barIconOnly({ modules: [] }), true);
+  assert.equal(model.barIconOnly({ modules: "bogus" }), true);
+  assert.equal(model.barIconOnly({}), false);
+  assert.equal(model.barIconOnly(null), false);
+  assert.equal(model.barIconOnly({ modules: "cpu" }), false);
+  assert.equal(model.barIconOnly({ modules: "battery" }), false);
+});
+
+test("pressure labels distinguish waiting from occupancy and ignore missing metrics", () => {
+  const signal = model.labelSignal;
+  assert.equal(signal("cpu", {cpu: {total: 100}}), null);
+  assert.equal(signal("cpu", {cpu: {total: 100, pressureSome: 0}}).level, 0);
+  assert.equal(signal("cpu", {cpu: {pressureSome: 10}}).level, 1);
+  assert.equal(signal("memory", {mem: {pressureSome: 40}}).level, 2);
+  assert.equal(signal("gpu", {}, {util: 96, asleep: true}), null);
+  assert.equal(signal("gpu", {}, {util: 89}).level, 1);
+  assert.equal(signal("gpuMemory", {}, {memTotal: 100, memUsed: 95}).level, 2);
+  const link = {name:"eth0", up:true, rx:100000000, tx:100000000, speed:1000};
+  const net = {default:"eth0", ifaces:[link]};
+  assert.equal(signal("network", {net}).level, 1);
+  link.speed = 0;
+  assert.equal(signal("network", {net}), null);
+  const disks = {perDisk:{sda:{latency:90}, sdb:{latency:80}, sdc:{latency:null}},
+                 volumes:[{disk:"sda", rotational:true}]};
+  assert.equal(signal("disks", {disks}, null, "sda").level, 0);
+  assert.match(signal("disks", {disks}, null, "all").text, /sdb.*80 ms/);
+  assert.equal(signal("disks", {disks}, null, "sdc"), null);
+  assert.equal(model.flag({}, "pressureLabels"), true);
+  assert.equal(model.flag({pressureLabels:false}, "pressureLabels"), false);
+});
+
+test("wide graphs fill their history with snapped edges at fractional scales", () => {
+  for (const scale of [1, 1.25, 1.5, 2]) {
+    const layout = model.barLayout(701, 2, 1, scale, 30);
+    assert.equal(layout.capacity, 30);
+    assert.equal(layout.slot(0).x, 0);
+    const last = layout.slot(29);
+    assert.equal(Math.round((last.x + last.width) * scale), Math.round(701 * scale));
+    for (let i=0; i<29; i++) {
+      const current = layout.slot(i);
+      assert.ok(current.x + current.width < layout.slot(i+1).x);
+    }
+  }
+});
+
+test("disabling a fallback preserves other machines' drives", () => {
+  const local = {disks:{perDisk:{sda:{id:"local"}}}};
+  const remote = {disks:{perDisk:{sdb:{id:"remote"}}}};
+  const settings = {barDisks:model.barDisksText([{disk:"remote",show:"used"}],true)};
+  assert.deepEqual(plain(model.barDiskReadouts(local, settings)), []);
+  assert.deepEqual(plain(model.barDiskReadouts(remote, settings)), [{disk:"sdb",show:"used"}]);
+});
+
+test("expanded process group stays put with fresh totals across reordering", () => {
+  const pinned = {index: 1, row: {name: "app", mem: 5}};
+  const items = [{name: "app", mem: 50}, {name:"other"}];
+  assert.deepEqual(plain(model.pinnedProcesses(items, pinned)), [items[1],items[0]]);
+  assert.deepEqual(plain(model.pinnedProcesses([items[1]], pinned)), [items[1],pinned.row]);
+  assert.equal(model.pinnedProcesses(items,null),items);
 });

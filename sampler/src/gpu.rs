@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const NVIDIA_QUERY: &str =
-    "pci.bus_id,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,clocks.gr,clocks.max.gr,fan.speed";
+    "pci.bus_id,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,clocks.gr,clocks.max.gr,fan.speed,power.limit";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -124,6 +124,7 @@ fn parse_nvidia_line(line: &str) -> Option<(String, Value)> {
     let num = |s: &str| s.parse::<f64>().ok();
     let mem_used = num(parts[3]).map(|v| v * 1024.0 * 1024.0);
     let mem_total = num(parts[4]).map(|v| v * 1024.0 * 1024.0);
+    let power_limit = parts.get(10).and_then(|s| num(s)).filter(|v| *v > 0.0);
     let snapshot = json!({
         "name": bounded_text(parts[1], EXTERNAL_TEXT_LIMIT),
         "vendor": "nvidia",
@@ -132,6 +133,7 @@ fn parse_nvidia_line(line: &str) -> Option<(String, Value)> {
         "memTotal": opt_f64(mem_total),
         "temp": opt_f64(num(parts[5])),
         "power": opt_f64(num(parts[6])),
+        "powerLimit": opt_f64(power_limit),
         "mhz": opt_f64(num(parts[7])),
         "maxMhz": opt_f64(num(parts[8])),
         "fan": opt_f64(num(parts[9])),
@@ -218,6 +220,13 @@ fn nvidia_access(states: &[pm::Runtime], opened: Option<Instant>, now: Instant) 
     }
 }
 
+// Render GT residency is cumulative. A reset or a first sample has no rate.
+fn xe_busy(old: Option<(Instant, i64)>, now: Instant, idle: i64) -> Option<f64> {
+    let (then, prev) = old?;
+    let elapsed = now.duration_since(then).as_secs_f64() * 1000.0;
+    (elapsed > 0.0 && idle >= prev).then(|| (100.0 * (1.0 - (idle - prev) as f64 / elapsed)).clamp(0.0, 100.0))
+}
+
 pub struct GpuSampler {
     cards: Vec<GpuCard>,
     latest: Arc<Mutex<HashMap<String, Value>>>,
@@ -231,6 +240,7 @@ pub struct GpuSampler {
     querying: Arc<AtomicBool>,
     /// NVIDIA cards found asleep this tick, by PCI address.
     asleep: Vec<String>,
+    xe_idle: HashMap<String, (Instant, i64)>,
 }
 
 impl GpuSampler {
@@ -242,6 +252,7 @@ impl GpuSampler {
             nvidia_slots: None,
             opened: None,
             querying: Arc::new(AtomicBool::new(false)),
+            xe_idle: HashMap::new(),
             asleep: Vec::new(),
         };
         sampler.detect();
@@ -446,6 +457,39 @@ impl GpuSampler {
         pm::read_hwmon_f64(&format!("{hwmon}/{entry}"))
     }
 
+    /// Board power limit from hwmon (amdgpu / xe / i915), in watts.
+    fn hwmon_power_limit(hwmon: Option<&String>) -> Option<f64> {
+        let hwmon = hwmon?;
+        let entries = list_dir(hwmon);
+        for suffix in ["_cap", "_cap_default", "_rated_max"] {
+            let mut chosen: Option<String> = None;
+            for entry in &entries {
+                if entry.starts_with("power") && entry.ends_with(suffix) {
+                    let key = &entry[..entry.len() - suffix.len()];
+                    let label = read_text(format!("{hwmon}/{key}_label"))
+                        .unwrap_or_default()
+                        .to_lowercase();
+                    let preferred = label == "ppt" || label == "power";
+                    if preferred || chosen.is_none() {
+                        chosen = Some(entry.clone());
+                        if preferred {
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(entry) = chosen {
+                if let Some(uw) = pm::read_hwmon_f64(&format!("{hwmon}/{entry}")) {
+                    let watts = uw / 1_000_000.0;
+                    if watts > 0.0 {
+                        return Some((watts * 10.0).round() / 10.0);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     fn sample_card(&self, card: &GpuCard) -> Value {
         if card.kind == Kind::Nvidia {
             let reading = self
@@ -490,6 +534,11 @@ impl GpuSampler {
             Self::hwmon_value(card.hwmon.as_ref(), "power", &["ppt", "power"])
                 .map(|p| p / 1_000_000.0)
         };
+        let power_limit = if card.integrated {
+            None
+        } else {
+            Self::hwmon_power_limit(card.hwmon.as_ref())
+        };
         let mhz = Self::hwmon_value(card.hwmon.as_ref(), "freq", &["sclk"])
             .map(|f| f / 1_000_000.0)
             .or_else(|| read_f64(format!("{parent}/gt_cur_freq_mhz")))
@@ -507,6 +556,7 @@ impl GpuSampler {
             "memTotal": opt_f64(read_f64(format!("{device}/mem_info_vram_total"))),
             "temp": opt_f64(temp),
             "power": opt_f64(power),
+            "powerLimit": opt_f64(power_limit),
             "mhz": opt_f64(mhz),
             "memMhz": opt_f64(mem_mhz),
             "maxMhz": opt_f64(read_f64(format!("{parent}/gt_max_freq_mhz"))),
@@ -555,7 +605,32 @@ impl GpuSampler {
         if self.nvidia_gate(Instant::now()) == NvidiaAccess::Query {
             self.query_nvidia();
         }
-        self.cards.iter().map(|c| self.sample_card(c)).collect()
+        let mut results = Vec::new();
+        for card in &self.cards {
+            let mut sample = self.sample_card(card);
+            if card.kind == Kind::Intel && pm::runtime(&card.device) == pm::Runtime::AlwaysOn {
+                let gt = format!("{}/tile0/gt0", card.device);
+                if sample["util"].is_null() {
+                    let old = self.xe_idle.remove(&card.slot);
+                    if let Some(idle) = crate::util::read_i64(format!("{gt}/gtidle/idle_residency_ms")).filter(|v| *v >= 0) {
+                        let now = Instant::now();
+                        sample["util"] = opt_f64(xe_busy(old, now, idle));
+                        self.xe_idle.insert(card.slot.clone(), (now, idle));
+                    }
+                }
+                if sample["mhz"].is_null() {
+                    sample["mhz"] = opt_f64(read_f64(format!("{gt}/freq0/act_freq"))
+                        .or_else(|| read_f64(format!("{gt}/freq0/cur_freq"))));
+                }
+                if sample["maxMhz"].is_null() {
+                    sample["maxMhz"] = opt_f64(read_f64(format!("{gt}/freq0/max_freq")));
+                }
+            } else {
+                self.xe_idle.remove(&card.slot);
+            }
+            results.push(sample);
+        }
+        results
     }
 
     pub fn stop(&mut self) {
@@ -568,6 +643,16 @@ impl GpuSampler {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn xe_render_residency() {
+        let then = Instant::now();
+        let now = then + Duration::from_secs(2);
+        assert_eq!(xe_busy(None, now, 0), None);
+        assert_eq!(xe_busy(Some((then, 200)), now, 100), None);
+        assert_eq!(xe_busy(Some((then, 200)), now, 1700), Some(25.0));
+        assert_eq!(xe_busy(Some((then, 200)), now, 2201), Some(0.0));
+    }
+
     use super::*;
 
     #[test]
@@ -655,6 +740,7 @@ mod tests {
             nvidia_slots: None,
             opened: None,
             querying: Arc::new(AtomicBool::new(false)),
+            xe_idle: HashMap::new(),
             asleep: Vec::new(),
         };
         // sample_card, not sample_all, so the test never starts nvidia-smi.
@@ -677,6 +763,7 @@ mod tests {
             nvidia_slots: None,
             opened: None,
             querying: Arc::new(AtomicBool::new(false)),
+            xe_idle: HashMap::new(),
             asleep: vec!["0000:01:00.0".to_string()],
         };
         let reading = sampler.sample_card(&sampler.cards[0]);
@@ -752,5 +839,27 @@ mod tests {
     fn short_rows_are_ignored() {
         assert!(parse_nvidia_line("").is_none());
         assert!(parse_nvidia_line("00000000:01:00.0, Card, 5").is_none());
+    }
+
+    #[test]
+    fn nvidia_and_hwmon_power_limits_are_parsed() {
+        let (_, with_limit) = parse_nvidia_line(
+            "00000000:01:00.0, NVIDIA GeForce RTX 3070 Ti, 12, 900, 8192, 44, 20.5, 300, 2100, 0, 290.00",
+        )
+        .unwrap();
+        assert_eq!(with_limit["powerLimit"], 290.0);
+        let (_, legacy) = parse_nvidia_line(
+            "00000000:01:00.0, NVIDIA GeForce RTX 3070 Ti, 12, 900, 8192, 44, 20.5, 300, 2100, 0",
+        )
+        .unwrap();
+        assert!(legacy["powerLimit"].is_null());
+
+        let dir = std::env::temp_dir().join(format!("omastats-pcap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("power1_cap"), "355000000\n").unwrap();
+        let hwmon = dir.to_string_lossy().to_string();
+        assert_eq!(GpuSampler::hwmon_power_limit(Some(&hwmon)), Some(355.0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

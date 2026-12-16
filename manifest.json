@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "crmne.omastats",
   "name": "OmaStats",
-  "version": "1.9.2",
+  "version": "1.10.0",
   "author": "Carmine Paolino",
   "license": "MIT",
   "description": "System monitor for the Omarchy bar: CPU, GPU, memory, disk, network, temperature, fan, power and battery stats with live graphs and a detailed panel. An iStat Menus-style activity monitor showing the machine's vital signs, configurable from inside the panel.",
@@ -52,6 +52,7 @@
       "refreshSeconds": 1,
       "historySeconds": 240,
       "publicIp": true,
+      "pressureLabels": true,
       "utilizationColors": false,
       "utilizationLowColor": "",
       "utilizationNormalColor": "",
@@ -85,13 +86,15 @@
         "key": "style",
         "type": "enum",
         "label": "Bar style",
-        "description": "Default look of each bar readout: graph, ring, figure (text), graph and figure (both), or ring and figure. The Settings page can override it per module; until either is set, CPU and GPU draw a graph, memory a ring, and disks a ring of space used.",
+        "description": "Default look of each bar readout: graph, ring, figure (text), graph and figure (both), or ring and figure. CPU and GPU can also show wattage (watts) or a wattage history graph and figure (graph-watts). The Settings page can override it per module; until either is set, CPU and GPU draw a graph, memory a ring, and disks a ring of space used.",
         "options": [
           "both",
           "graph",
           "ring",
           "text",
-          "ring-text"
+          "ring-text",
+          "watts",
+          "graph-watts"
         ],
         "defaultValue": "both"
       },
@@ -195,10 +198,17 @@
         "defaultValue": true
       },
       {
+        "key": "pressureLabels",
+        "type": "boolean",
+        "label": "Pressure colors on labels",
+        "description": "Highlight CPU and memory stalls, slow disks, high GPU load and busy network links.",
+        "defaultValue": true
+      },
+      {
         "key": "utilizationColors",
         "type": "boolean",
         "label": "Utilization colors",
-        "description": "Color bar utilization and the GPU tab's load and VRAM histories by grade.",
+        "description": "Color bar utilization, CPU/GPU wattage (against each device's power limit), and the GPU tab's load and VRAM histories by grade.",
         "defaultValue": false
       },
       {

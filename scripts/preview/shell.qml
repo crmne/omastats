@@ -46,13 +46,13 @@ ShellRoot {
 
   readonly property var sampleGpu: ({
     id: "0000:01:00.0", name: "NVIDIA GeForce RTX 4070", vendor: "nvidia", util: 37, temp: 58, fan: 41,
-    power: 132, mhz: 2310, maxMhz: 2475, memUsed: 4.3 * gib, memTotal: 12 * gib
+    power: 132, powerLimit: 200, mhz: 2310, maxMhz: 2475, memUsed: 4.3 * gib, memTotal: 12 * gib
   })
   readonly property var sampleSnapshot: ({
     seq: 240, t: 0, interval: 1, elapsed: 0.01, errors: [], battery: null,
     gpu: sampleGpu, gpus: [sampleGpu],
     cpu: {
-      total: 40, user: 31, system: 9, iowait: 0.4, mhz: 4870, maxMhz: 5400, temp: 67, power: 74,
+      total: 40, pressureSome: 13.2, user: 31, system: 9, iowait: 0.4, mhz: 4870, maxMhz: 5400, temp: 67, power: 74, powerLimit: 142,
       model: "AMD Ryzen 7 7700X 8-Core Processor", coreCount: 8, threadCount: 16, uptime: 13320,
       load: [5.42, 4.87, 4.11], efficiency: [],
       cores: [62, 48, 35, 71, 22, 44, 30, 57, 41, 66, 38, 74, 19, 52, 33, 60]
@@ -155,7 +155,10 @@ ShellRoot {
       var load = wave(i, 35, 14, 15, 6)
       h.gpu = Model.pushNullableHistory(h.gpu, load, n)
       h.gpus[shell.sampleGpu.id] = Model.pushNullableHistory(h.gpus[shell.sampleGpu.id] || [], load, n)
+      var gpuWatts = wave(i, 132, 30, 15, 6)
       h.gpuMemory.gpus[shell.sampleGpu.id] = Model.pushNullableHistory(h.gpuMemory.gpus[shell.sampleGpu.id] || [], wave(i, 36, 3, 50, 17), n)
+      h.gpuPower.gpu = Model.pushNullableHistory(h.gpuPower.gpu, gpuWatts, n)
+      h.gpuPower.gpus[shell.sampleGpu.id] = Model.pushNullableHistory(h.gpuPower.gpus[shell.sampleGpu.id] || [], gpuWatts, n)
       var read = reads[i]
       var write = writes[i]
       h.diskRead = Model.pushHistory(h.diskRead, read, n)
@@ -163,8 +166,8 @@ ShellRoot {
       var d = h.disks.nvme0n1 || { read: [], write: [] }
       h.disks.nvme0n1 = { read: Model.pushHistory(d.read, read, n), write: Model.pushHistory(d.write, write, n) }
       h.powerCpu = Model.pushHistory(h.powerCpu, wave(i, 74, 18, 17, 6), n)
-      h.powerGpu = Model.pushHistory(h.powerGpu, wave(i, 132, 30, 15, 6), n)
-      h.powerTotal = Model.pushHistory(h.powerTotal, wave(i, 74, 18, 17, 6) + wave(i, 132, 30, 15, 6) + 46, n)
+      h.powerGpu = Model.pushHistory(h.powerGpu, gpuWatts, n)
+      h.powerTotal = Model.pushHistory(h.powerTotal, wave(i, 74, 18, 17, 6) + gpuWatts + 46, n)
     }
     return h
   }
@@ -209,6 +212,8 @@ ShellRoot {
   // ---- Stand-in for the bar the widget sits in.
   QtObject {
     id: fakeBar
+    function showTooltip() {}
+    function hideTooltip() {}
     property string position: "top"
     property bool vertical: false
     property int barSize: Style.bar.sizeHorizontal
@@ -331,6 +336,7 @@ ShellRoot {
   }
 
   function findByProperty(item, name) {
+    if (item === widget.processActions) return null // Nonvisual Scope has an append-only child list.
     if (!item) return null
     if (item[name] !== undefined && item.hasOwnProperty && item.hasOwnProperty(name)) return item
     var kids = item.data || item.children || []

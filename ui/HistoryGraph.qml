@@ -18,6 +18,7 @@ Item {
   property real ceiling: 0        // 0 = auto-scale to the visible window
   property real floor: 1          // minimum auto ceiling, keeps idle noise flat
   property real headroom: 1.06
+  property int historyLength: 0
   property int barWidth: 2
   property int gap: 1
   property bool showBaseline: true
@@ -26,7 +27,7 @@ Item {
   // Bars snap to the window's device pixels; Screen's ratio is a whole
   // number on a fractional-scale output, between them.
   readonly property real deviceScale: Model.deviceScale(root.QsWindow.window)
-  readonly property var layout: Model.barLayout(width, barWidth, gap, deviceScale)
+  readonly property var layout: Model.barLayout(width, barWidth, gap, deviceScale, historyLength)
   readonly property int capacity: layout.capacity
   readonly property int seriesCount: Math.max(1, Array.isArray(series) ? series.length : 0)
 

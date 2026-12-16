@@ -428,6 +428,7 @@ class CpuSampler:
 
         return {
             "total": round(busy, 1),
+            "pressureSome": read_pressure("cpu")[0],
             "user": round(user, 1),
             "system": round(system, 1),
             "iowait": round(iowait, 1),
@@ -442,6 +443,7 @@ class CpuSampler:
             "efficiency": self.static["efficiency"],
             "temp": temp,
             "power": self.power.watts(),
+            "powerLimit": self.power.limit(),
         }
 
 
@@ -480,6 +482,46 @@ def energy_delta(now: int, before: int, limit: int) -> int:
     return limit - before + now if limit > before else 0
 
 
+def rapl_package_limit(base: str) -> float | None:
+    """Sustained power limit for one RAPL package zone, in watts."""
+    idx = 0
+    for i in range(4):
+        if read_text(f"{base}/constraint_{i}_name") == "long_term":
+            idx = i
+            break
+    for suffix in ("power_limit_uw", "max_power_uw"):
+        raw = read_float(f"{base}/constraint_{idx}_{suffix}")
+        if raw is not None:
+            watts = raw / 1e6
+            if 0 < watts <= 1000:
+                return watts
+    return None
+
+
+def rapl_limit(zones: list[str]) -> float | None:
+    """Combined cap of the RAPL packages, in watts, only when every package
+    reports one: a partial sum would pass for a lower limit than the machine
+    has."""
+    caps = [rapl_package_limit(zone) for zone in zones]
+    return None if any(cap is None for cap in caps) else round(sum(caps), 1)
+
+
+def apu_power_limit(hwmon: str) -> float | None:
+    """Package power cap reported beside an APU's PPT reading, in watts."""
+    for key in ("power1_cap", "power1_cap_default", "power1_cap_max"):
+        raw = parse_float(RUNTIME_PM.read_hwmon(f"{hwmon}/{key}"))
+        if raw is not None:
+            watts = ppt_watts(raw)
+            if 0 < watts <= 1000:
+                return watts
+    return None
+
+
+# How often the package power cap is read again: firmware and power profiles
+# change it while the sampler runs.
+LIMIT_REFRESH = 10.0
+
+
 class PowerSource:
     """CPU package power. RAPL energy counters are the direct reading, but the
     kernel makes them root-only unless a udev rule opens them. An AMD APU's
@@ -487,20 +529,38 @@ class PowerSource:
     so that stands in for RAPL there."""
 
     def __init__(self) -> None:
+        # Zone directory and max_energy_range_uj of each package.
         self.packages: list[tuple[str, int]] = []
         self.prev: tuple[list[int], float] | None = None
+        self.cap: float | None = None
+        self.cap_at: float | None = None
         for zone in sorted(list_dir("/sys/class/powercap")):
             base = f"/sys/class/powercap/{zone}"
             if zone.count(":") != 1 or not read_text(f"{base}/name").startswith("package"):
                 continue
             if os.access(f"{base}/energy_uj", os.R_OK):
-                self.packages.append((f"{base}/energy_uj", read_int(f"{base}/max_energy_range_uj", 0) or 0))
+                self.packages.append((base, read_int(f"{base}/max_energy_range_uj", 0) or 0))
         self.ppt = None if self.packages else apu_package_power()
+
+    def limit(self, now: float | None = None) -> float | None:
+        """The package power cap in watts, read again every LIMIT_REFRESH."""
+        now = time.monotonic() if now is None else now
+        if self.cap_at is None or now - self.cap_at >= LIMIT_REFRESH:
+            self.cap_at = now
+            cap = None
+            if self.packages:
+                cap = rapl_limit([zone for zone, _ in self.packages])
+            elif self.ppt:
+                cap = apu_power_limit(os.path.dirname(self.ppt))
+            # A refresh that cannot read every cap leaves the last one.
+            if cap is not None:
+                self.cap = round(cap, 1)
+        return self.cap
 
     def watts(self) -> float | None:
         if self.packages:
             now = time.monotonic()
-            energy = [read_int(path) for path, _ in self.packages]
+            energy = [read_int(f"{zone}/energy_uj") for zone, _ in self.packages]
             if any(value is None for value in energy):
                 return None
             watts = None
@@ -764,7 +824,7 @@ class GpuSampler:
 
     QUERY = (
         "pci.bus_id,name,utilization.gpu,memory.used,memory.total,temperature.gpu,"
-        "power.draw,clocks.gr,clocks.max.gr,fan.speed"
+        "power.draw,clocks.gr,clocks.max.gr,fan.speed,power.limit"
     )
     VENDORS = {"0x1002": "amd", "0x10de": "nvidia", "0x8086": "intel"}
 
@@ -780,6 +840,7 @@ class GpuSampler:
         self.querying = False
         # NVIDIA cards found asleep this tick, by PCI address.
         self.asleep: set[str] = set()
+        self.xe_idle: dict[str, tuple[float, int]] = {}
         self._detect()
         # Start NVIDIA readings now, so the first sample already has them.
         if self._nvidia_gate() == "query":
@@ -895,6 +956,9 @@ class GpuSampler:
         slot = normalize_slot(parts[0])
         mem_used = num(parts[3])
         mem_total = num(parts[4])
+        power_limit = num(parts[10]) if len(parts) > 10 else None
+        if power_limit is not None and power_limit <= 0:
+            power_limit = None
         snapshot = {
             "name": bounded_text(parts[1]),
             "vendor": "nvidia",
@@ -903,6 +967,7 @@ class GpuSampler:
             "memTotal": mem_total * 1024 * 1024 if mem_total is not None else None,
             "temp": num(parts[5]),
             "power": num(parts[6]),
+            "powerLimit": power_limit,
             "mhz": num(parts[7]),
             "maxMhz": num(parts[8]),
             "fan": num(parts[9]),
@@ -937,6 +1002,28 @@ class GpuSampler:
                 return parse_float(RUNTIME_PM.read_hwmon(f"{hwmon}/{entry}"))
         return None
 
+    @staticmethod
+    def _hwmon_power_limit(hwmon: str | None) -> float | None:
+        """Board power limit from hwmon (amdgpu / xe / i915), in watts."""
+        if not hwmon:
+            return None
+        entries = list_dir(hwmon)
+        for suffix in ("_cap", "_cap_default", "_rated_max"):
+            chosen = None
+            for entry in entries:
+                if entry.startswith("power") and entry.endswith(suffix):
+                    label = read_text(f"{hwmon}/{entry[:-len(suffix)]}_label").lower()
+                    preferred = label in ("ppt", "power")
+                    if preferred or chosen is None:
+                        chosen = entry
+                        if preferred:
+                            break
+            if chosen:
+                raw = parse_float(RUNTIME_PM.read_hwmon(f"{hwmon}/{chosen}"))
+                if raw is not None and raw > 0:
+                    return round(raw / 1_000_000, 1)
+        return None
+
     def _sample_card(self, entry: GpuCard) -> dict:
         if entry.kind == "nvidia":
             with self.lock:
@@ -964,6 +1051,7 @@ class GpuSampler:
         mem_freq = self._hwmon_labelled(entry.hwmon, "freq", "mclk")
         # An APU's PPT is the whole package's power, shown as CPU power.
         power = None if entry.integrated else self._hwmon_value(entry.hwmon, "power", ("ppt", "power"))
+        power_limit = None if entry.integrated else self._hwmon_power_limit(entry.hwmon)
         return {
             "id": entry.slot,
             "name": entry.name or ("AMD" if entry.kind == "amd" else "Intel"),
@@ -974,6 +1062,7 @@ class GpuSampler:
             "memTotal": read_float(f"{entry.device}/mem_info_vram_total"),
             "temp": temp / 1000 if temp else None,
             "power": power / 1_000_000 if power else None,
+            "powerLimit": power_limit,
             "mhz": mhz or None,
             "memMhz": mem_freq / 1_000_000 if mem_freq else None,
             "maxMhz": read_float(f"{card_dir}/gt_max_freq_mhz"),
@@ -983,7 +1072,27 @@ class GpuSampler:
     def sample_all(self) -> list[dict]:
         if self._nvidia_gate() == "query":
             self._query_nvidia()
-        return [self._sample_card(entry) for entry in self.cards]
+        results = []
+        for entry in self.cards:
+            sample = self._sample_card(entry)
+            old = self.xe_idle.pop(entry.slot, None)
+            if entry.kind == "intel" and runtime_state(entry.device) == "on":
+                gt = f"{entry.device}/tile0/gt0"
+                if sample["util"] is None:
+                    idle = read_int(f"{gt}/gtidle/idle_residency_ms")
+                    if idle is not None and idle >= 0:
+                        now = time.monotonic()
+                        self.xe_idle[entry.slot] = (now, idle)
+                        if old and now > old[0] and idle >= old[1]:
+                            sample["util"] = max(0, 100 * (1 - (idle - old[1]) / ((now - old[0]) * 1000)))
+                if sample["mhz"] is None:
+                    sample["mhz"] = read_float(f"{gt}/freq0/act_freq")
+                    if sample["mhz"] is None:
+                        sample["mhz"] = read_float(f"{gt}/freq0/cur_freq")
+                if sample["maxMhz"] is None:
+                    sample["maxMhz"] = read_float(f"{gt}/freq0/max_freq")
+            results.append(sample)
+        return results
 
     def integrated_slots(self) -> set[str]:
         return {entry.slot for entry in self.cards if entry.integrated}
@@ -2156,12 +2265,16 @@ def sample_battery(base: str = "/sys/class/power_supply") -> dict | None:
 
 def display_name(pid: int, comm: str) -> str:
     """A readable name: the kernel's 15-char comm, or the executable's basename."""
-    if len(comm) < 15:
-        return bounded_text(comm)
+    # comm is truncated by bytes. Match the native sampler's prefix and size
+    # checks so both samplers agree on the group of a multibyte name.
+    comm_bytes = comm.encode("utf-8")
+    if len(comm_bytes) < 15:
+        return comm
     cmdline = read_text(f"/proc/{pid}/cmdline").split("\0")[0]
     if cmdline:
         base = os.path.basename(cmdline)
-        if base.startswith(comm[:8]) or len(base) > len(comm):
+        base_bytes = base.encode("utf-8")
+        if base_bytes.startswith(comm_bytes[:8]) or len(base_bytes) > len(comm_bytes):
             return bounded_text(base)
     return bounded_text(comm)
 

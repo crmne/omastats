@@ -36,17 +36,20 @@ WidgetButton {
   readonly property bool ready: !!(service && service.ready)
   readonly property bool ringable: def.ring === true
   readonly property bool graphable: def.graph === true
+  readonly property bool wattable: def.watts === true
+  readonly property string effectiveMode: Model.effectiveStyle(module, mode)
+  readonly property bool wattMode: wattable && (effectiveMode === "watts" || effectiveMode === "graph-watts")
   // Disks split the look from the metric: the picture is a read/write graph
   // for speed and a ring for space used, the figure rates or a percentage.
   readonly property bool isDisk: module === "disks"
-  readonly property string diskLook: Model.diskLook(mode)
+  readonly property string diskLook: Model.diskLook(effectiveMode)
   readonly property bool diskSpeed: diskShow !== "used"
   readonly property bool diskUsed: diskShow === "used" || diskShow === "both"
   readonly property bool diskPicture: diskLook !== "text"
   readonly property bool diskFigure: diskLook !== "graph"
-  readonly property bool showGraph: graphable && (isDisk ? diskPicture && diskSpeed : (mode === "both" || mode === "graph"))
-  readonly property bool showRing: ringable && (isDisk ? diskPicture && diskUsed : (mode === "ring" || mode === "ring-text"))
-  readonly property bool showText: (isDisk ? diskFigure && diskUsed : (mode === "both" || mode === "text" || mode === "ring-text" || (!graphable && !ringable)))
+  readonly property bool showGraph: graphable && (isDisk ? diskPicture && diskSpeed : (effectiveMode === "both" || effectiveMode === "graph" || effectiveMode === "graph-watts"))
+  readonly property bool showRing: ringable && (isDisk ? diskPicture && diskUsed : (effectiveMode === "ring" || effectiveMode === "ring-text"))
+  readonly property bool showText: (isDisk ? diskFigure && diskUsed : (effectiveMode === "both" || effectiveMode === "text" || effectiveMode === "ring-text" || effectiveMode === "watts" || effectiveMode === "graph-watts" || (!graphable && !ringable)))
   // Disk read/write figures, stacked beside the graph.
   readonly property bool showRates: isDisk && diskFigure && diskSpeed
   readonly property bool twoLine: module === "network" || isDisk
@@ -73,6 +76,7 @@ WidgetButton {
   }
   readonly property var gpuSeries: Model.gpuHistory(hist, gpuId || Model.gpuId(gpu))
   readonly property var gpuMemorySeries: Model.gpuHistory(hist.gpuMemory, gpuId || Model.gpuId(gpu))
+  readonly property var gpuPowerSeries: Model.gpuHistory(hist.gpuPower, gpuId || Model.gpuId(gpu))
   readonly property var gpuMemoryPercent: Model.gpuMemoryPercent(gpu)
   readonly property var mem: snap.mem || ({})
   readonly property var net: snap.net || ({})
@@ -82,11 +86,20 @@ WidgetButton {
 
   readonly property var diskUsage: Model.diskUsage(snap, singleDisk ? disksSource : "all")
   readonly property real memPercent: mem.total > 0 ? mem.used / mem.total * 100 : 0
-  readonly property real utilizationPercent: module === "cpu" ? Number(cpu.total)
+  readonly property real wattLimit: {
+    if (module === "cpu") return Model.cpuPowerLimit(cpu)
+    var limit = module === "gpu" && gpu ? gpu.powerLimit : null
+    return Model.finiteWatts(limit) && Number(limit) > 0 ? Number(limit) : 0
+  }
+  readonly property var wattPercent: wattMode
+    ? Model.powerPercent(module === "cpu" ? cpu.power : (gpu ? gpu.power : null), wattLimit)
+    : null
+  readonly property real utilizationPercent: wattMode ? (wattPercent === null ? NaN : wattPercent)
+    : (module === "cpu" ? Number(cpu.total)
     : (module === "gpu" ? (Model.gpuHasUtil(gpu) ? Number(gpu.util) : NaN)
     : (module === "gpuMemory" ? (gpuMemoryPercent === null ? NaN : gpuMemoryPercent)
     : (module === "memory" ? (mem.total > 0 ? memPercent : NaN)
-    : (isDisk && diskUsed && diskUsage.size > 0 ? ringValue * 100 : NaN))))
+    : (isDisk && diskUsed && diskUsage.size > 0 ? ringValue * 100 : NaN)))))
   readonly property color utilizationColor: Model.utilizationColor(settings, utilizationPercent, lightTheme) || s1
   readonly property color percentageColor: Model.utilizationColor(settings, utilizationPercent, lightTheme) || foreground
   readonly property bool charging: !!(battery && (battery.status === "Charging" || battery.status === "Full"))
@@ -139,8 +152,12 @@ WidgetButton {
   readonly property string primaryText: {
     if (!ready) return "…"
     switch (module) {
-      case "cpu": return Model.percentText(cpu.total)
+      case "cpu": return wattMode ? Model.compactWatts(cpu.power) : Model.percentText(cpu.total)
       case "gpu":
+        if (wattMode) {
+          if (gpu && gpu.asleep) return "Off"
+          return gpu ? Model.compactWatts(gpu.power) : "—"
+        }
         if (Model.gpuHasUtil(gpu)) return Model.percentText(gpu.util)
         if (gpu && gpu.asleep) return "Off"
         return gpu ? Model.compactFreq(gpu.mhz) : "—"
@@ -187,6 +204,7 @@ WidgetButton {
     switch (module) {
       case "cpu":
         parts.push("CPU " + Model.percentText(cpu.total))
+        if (Model.wattsText(cpu.power)) parts.push(Model.wattsText(cpu.power))
         if (Model.freqText(cpu.mhz)) parts.push(Model.freqText(cpu.mhz))
         if (isFinite(Number(cpu.temp))) parts.push(Model.tempLongText(cpu.temp, temperatureUnit))
         return parts.join(" · ") + "\nLoad " + Model.loadText(cpu.load) + " · Up " + Model.uptimeText(cpu.uptime)
@@ -196,6 +214,7 @@ WidgetButton {
         parts.push(Model.gpuTitle(gpu) + (Model.gpuHasUtil(gpu) ? " " + Model.percentText(gpu.util) : ""))
         if (gpu.asleep) parts.push("asleep")
         else if (!Model.gpuHasUtil(gpu)) parts.push("load not reported")
+        if (Model.wattsText(gpu.power)) parts.push(Model.wattsText(gpu.power))
         if (Model.freqText(gpu.mhz)) parts.push(Model.freqText(gpu.mhz))
         if (isFinite(Number(gpu.temp))) parts.push(Model.tempLongText(gpu.temp, temperatureUnit))
         if (gpuMemoryPercent !== null) parts.push("VRAM " + Model.percentText(gpuMemoryPercent))
@@ -238,7 +257,10 @@ WidgetButton {
   horizontalMargin: 5
   fixedWidth: vertical ? -1 : content.implicitWidth + scaledHorizontalMargin * 2
   fixedHeight: vertical ? Math.max(Style.bar.iconSlot, stack.implicitHeight + Style.space(7)) : -1
-  tooltipText: tooltip()
+  readonly property var indicator: ready ? Model.labelSignal(module, snap, gpu, disksSource) : null
+  readonly property color labelColor: !indicator || !Model.flag(settings, "pressureLabels") ? foreground
+    : indicator.level === 2 ? service.danger : indicator.level === 1 ? service.warn : foreground
+  tooltipText: tooltip() + (indicator && module !== "gpu" && module !== "gpuMemory" ? "\n" + indicator.text : "")
 
   onPressed: function(button) { root.activated(root.module, button) }
 
@@ -253,7 +275,7 @@ WidgetButton {
     id: figureReserve
     font.family: root.fontFamily
     font.pixelSize: Style.font.body
-    text: "100%"
+    text: root.wattMode ? "999W" : "100%"
   }
 
   Row {
@@ -267,7 +289,7 @@ WidgetButton {
       visible: root.module !== "sensors" && root.labelMode === "icon"
       textFormat: Text.PlainText
       text: root.glyph
-      color: root.foreground
+      color: root.labelColor
       font.family: root.fontFamily
       font.pixelSize: Style.bar.iconFont
       renderType: Text.NativeRendering
@@ -278,7 +300,7 @@ WidgetButton {
       id: stackLabel
       visible: root.module !== "sensors" && root.labelMode === "text"
       text: root.shortLabel || root.def.short || root.def.label
-      color: root.foreground
+      color: root.labelColor
       fontFamily: root.fontFamily
       letterSize: Style.spaceReal(10)
       maxHeight: root.barSize - Style.space(3)
@@ -289,7 +311,7 @@ WidgetButton {
       visible: root.module !== "sensors" && root.labelMode === "inline"
       textFormat: Text.PlainText
       text: root.shortLabel || root.def.short || root.def.label
-      color: root.foreground
+      color: root.labelColor
       font.family: root.fontFamily
       font.pixelSize: Style.font.body
       font.bold: true
@@ -513,7 +535,7 @@ WidgetButton {
 
     FitText {
       text: root.shortLabel || root.def.short || root.def.label
-      color: root.foreground
+      color: root.labelColor
       font.family: root.fontFamily
       font.bold: true
     }
@@ -526,7 +548,7 @@ WidgetButton {
       textFormat: Text.PlainText
       horizontalAlignment: Text.AlignHCenter
       text: root.glyph
-      color: root.foreground
+      color: root.labelColor
       font.family: root.fontFamily
       font.pixelSize: Style.bar.iconFont
       renderType: Text.NativeRendering
@@ -554,12 +576,20 @@ WidgetButton {
       height: root.graphHeight
       barWidth: 2
       gap: 1
-      ceiling: 100
-      series: root.module === "cpu"
-        ? [root.hist.cpuUser || [], root.hist.cpuSystem || []]
-        : [root.module === "memory" ? (root.hist.memUsed || []) : (root.module === "gpuMemory" ? root.gpuMemorySeries : root.gpuSeries)]
-      colors: root.module === "gpuMemory" ? [root.s2] : [root.s1, root.s2]
+      ceiling: root.wattMode ? (root.wattLimit > 0 ? root.wattLimit : 0) : 100
+      floor: root.wattMode ? 10 : 1
+      series: {
+        if (root.wattMode) return [root.module === "cpu" ? (root.hist.powerCpu || []) : root.gpuPowerSeries]
+        if (root.module === "cpu") return [root.hist.cpuUser || [], root.hist.cpuSystem || []]
+        return [root.module === "memory" ? (root.hist.memUsed || []) : (root.module === "gpuMemory" ? root.gpuMemorySeries : root.gpuSeries)]
+      }
+      colors: root.module === "gpuMemory" ? [root.s2] : (root.wattMode ? [root.s1] : [root.s1, root.s2])
       sampleColors: {
+        if (root.wattMode) {
+          if (!(root.wattLimit > 0)) return []
+          var raw = root.module === "cpu" ? (root.hist.powerCpu || []) : root.gpuPowerSeries
+          return [Model.powerHistoryColors(raw, root.wattLimit, root.settings, root.lightTheme)]
+        }
         if (root.module === "cpu") {
           var grades = Model.utilizationHistoryColors(root.hist.cpuTotal, root.settings, root.lightTheme)
           return [grades, grades]

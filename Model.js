@@ -4,8 +4,8 @@
 // No state lives here — everything is a function of its arguments.
 
 var MODULES = [
-  { id: "cpu",     icon: "󰻠", short: "CPU", label: "CPU",     page: "CpuPage.qml",     graph: true,  ring: true },
-  { id: "gpu",     icon: "󰢮", short: "GPU", label: "GPU",     page: "GpuPage.qml",     graph: true,  ring: true },
+  { id: "cpu",     icon: "󰻠", short: "CPU", label: "CPU",     page: "CpuPage.qml",     graph: true,  ring: true, watts: true },
+  { id: "gpu",     icon: "󰢮", short: "GPU", label: "GPU",     page: "GpuPage.qml",     graph: true,  ring: true, watts: true },
   { id: "memory",  icon: "󰍛", short: "MEM", label: "Memory",  page: "MemoryPage.qml",  graph: true,  ring: true },
   { id: "disks",   icon: "󰋊", short: "DSK", label: "Disks",   page: "DisksPage.qml",   graph: true,  ring: true },
   { id: "network", icon: "󰛳", short: "NET", label: "Network", page: "NetworkPage.qml", graph: true,  ring: false },
@@ -30,6 +30,7 @@ var SETTINGS = {
   cpuStyle: "graph", gpuStyle: "graph", memoryStyle: "ring", disksStyle: "graph", networkStyle: "", sensorsStyle: "", batteryStyle: "",
   graphWidth: 36,
   barLabels: "text",
+  pressureLabels: true,
   disksSource: "all",
   barDisks: "",
   barSensors: "cpu",
@@ -199,8 +200,7 @@ function gpuHistory(history, id) {
   return h.gpu || []
 }
 
-// Whether a card reports a utilisation figure at all. i915/xe expose none
-// without the perf PMU, so an Intel readout carries clock and temperature.
+// Missing utilization is distinct from an idle card.
 function gpuHasUtil(gpu) {
   return !!gpu && gpu.util !== null && gpu.util !== undefined && isFinite(Number(gpu.util))
 }
@@ -410,8 +410,66 @@ function pressureColor(percent, calm, warn, danger) {
   return p >= 40 ? danger : (p >= 10 ? warn : calm)
 }
 
+// The label reports stalls where Linux measures them. Elsewhere show the
+// specific capacity or delay being measured, never inferred stall time.
+function labelSignal(module, snapshot, gpu, disk) {
+  function signal(value, warn, danger, text) {
+    return { level: value >= danger ? 2 : value >= warn ? 1 : 0, text: text }
+  }
+  function valid(v) { return typeof v === "number" && isFinite(v) && v >= 0 }
+  var p
+  if (module === "cpu" || module === "memory") {
+    var resource = module === "cpu" ? snapshot.cpu : snapshot.mem
+    p = resource && resource.pressureSome
+    if (!valid(p) || p > 100) return null
+    return signal(p, 10, 40, "Stall time (10 s) " + p.toFixed(1) + "%")
+  }
+  if (module === "gpu" || module === "gpuMemory") {
+    if (!gpu || gpu.asleep) return null
+    p = module === "gpu" ? gpu.util : gpuMemoryPercent(gpu)
+    if (!valid(p)) return null
+    return signal(p, 85, 95, (module === "gpu" ? "GPU busy " : "VRAM used ") + percentText(p))
+  }
+  if (module === "network") {
+    var net = snapshot.net || {}
+    var links = net.ifaces || []
+    for (var i = 0; i < links.length; i++) {
+      var link = links[i]
+      if (!link.up || link.name !== net.default || !(link.speed > 0)) continue
+      // RX and TX can each reach line speed on a full-duplex link.
+      if (!valid(link.rx) || !valid(link.tx)) return null
+      p = Math.min(100, Math.max(link.rx, link.tx) * 800 / (link.speed * 1000000))
+      return signal(p, 80, 95, "Link use " + percentText(p) + " of " + link.speed + " Mb/s")
+    }
+  }
+  if (module === "disks") {
+    var disks = snapshot.disks || {}
+    var drives = disks.perDisk || {}
+    var volumes = disks.volumes || []
+    var worst = null
+    for (var name in drives) {
+      if (disk !== "all" && disk !== name) continue
+      var load = drives[name]
+      if (!load || !valid(load.latency)) continue
+      var threshold = 20
+      for (var j = 0; j < volumes.length; j++)
+        if (volumes[j].disk === name && volumes[j].rotational) threshold = 100
+      var next = signal(load.latency, threshold, threshold * 4, name + " · " + latencyText(load.latency) + " per request")
+      if (!worst || next.level > worst.level || (next.level === worst.level && load.latency > worst.latency)) {
+        next.latency = load.latency
+        worst = next
+      }
+    }
+    return worst
+  }
+  return null
+}
+
 // Saved disk and sensor choices rewritten to the identities the sampler
-// reports, as {key: value} for each setting that changes, or null.
+// reports, as {key: value} for each setting that changes, or null. The
+// widget applies these in memory and never writes them back on its own:
+// shell.json can be shared by several machines, and nvme0n1 or a driver-only
+// sensor id names a different device on each one.
 function stableSettings(settings, snapshot) {
   var out = {}
   var any = false
@@ -419,8 +477,8 @@ function stableSettings(settings, snapshot) {
   if (raw && raw.toLowerCase() !== "none") {
     var list = barDisks(settings)
     var next = list.map(function(entry) { return { disk: stableDiskId(snapshot, entry.disk), show: entry.show } })
-    var text = barDisksText(next)
-    if (text !== barDisksText(list)) { out.barDisks = text; any = true }
+    var text = barDisksText(next, raw.startsWith("none,"))
+    if (text !== barDisksText(list, raw.startsWith("none,"))) { out.barDisks = text; any = true }
   }
   var source = settingValue(settings, "disksSource")
   if (source !== undefined && source !== null && String(source).trim()) {
@@ -502,7 +560,7 @@ function barDisks(settings) {
     var show = at === -1 ? "" : normalizeDiskShow(parts[i].slice(at + 1))
     var disk = show ? parts[i].slice(0, at) : parts[i]
     if (disk.toLowerCase() === "all") disk = "all"
-    if (!disk || seen.indexOf(disk) !== -1) continue
+    if (!disk || disk === "none" || seen.indexOf(disk) !== -1) continue
     seen.push(disk)
     out.push({ disk: disk, show: show || "speed" })
   }
@@ -516,12 +574,40 @@ function barDisksHere(snapshot, settings) {
   var perDisk = snapshot && snapshot.disks ? (snapshot.disks.perDisk || {}) : {}
   if (list.length === 0 || Object.keys(perDisk).length === 0) return list
   for (var i = 0; i < list.length; i++) if (resolveDisk(snapshot, list[i].disk) !== "") return list
+  if (String(settingValue(settings, "barDisks")).startsWith("none,")) return []
   return [{ disk: "all", show: list[0].show }]
 }
 
-function barDisksText(list) {
+// The disk readouts the bar draws on this machine, as [{disk, show}] with
+// disk a kernel name or "all". Drives that are not attached here are
+// skipped, so one barDisks listing every machine's drives shows each
+// machine its own. Until the sampler has reported any disk, only "all"
+// readouts are drawn, never one for a drive that may not be here.
+function barDiskReadouts(snapshot, settings) {
+  var perDisk = snapshot && snapshot.disks ? (snapshot.disks.perDisk || {}) : {}
+  var known = Object.keys(perDisk).length > 0
+  var list = barDisksHere(snapshot, settings)
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    var name = known ? resolveDisk(snapshot, list[i].disk) : (list[i].disk === "all" ? "all" : "")
+    if (name !== "") out.push({ disk: name, show: list[i].show })
+  }
+  return out
+}
+
+// barDisks entries for drives this machine does not have, as [{disk, show}],
+// so an edit made here keeps the readouts other machines saved.
+function barDisksElsewhere(snapshot, settings) {
+  var perDisk = snapshot && snapshot.disks ? (snapshot.disks.perDisk || {}) : {}
+  if (Object.keys(perDisk).length === 0) return []
+  var raw = String(settingValue(settings, "barDisks") || "").trim()
+  if (!raw) return []
+  return barDisks(settings).filter(function(entry) { return resolveDisk(snapshot, entry.disk) === "" })
+}
+
+function barDisksText(list, suppressFallback) {
   if (!list || list.length === 0) return "none"
-  return list.map(function(entry) { return entry.disk + ":" + entry.show }).join(",")
+  return (suppressFallback ? "none," : "") + list.map(function(entry) { return entry.disk + ":" + entry.show }).join(",")
 }
 
 // Bar tag for a disk readout when several share the bar: nvme0n1 -> NV0,
@@ -570,6 +656,15 @@ function processSortValue(item, key) {
   if (key === "io") return num(item.read) + num(item.write)
   if (key === "net") return num(item.rx) + num(item.tx)
   return num(item[key])
+}
+
+function pinnedProcesses(shown, pinned) {
+  if (!pinned) return shown
+  var name = pinned.row.name
+  var rows = shown.filter(function(row) { return row.name !== name })
+  var latest = shown.find(function(row) { return row.name === name })
+  rows.splice(pinned.index, 0, latest || pinned.row)
+  return rows
 }
 
 function filterProcesses(list, query, key) {
@@ -718,18 +813,60 @@ function utilizationHistoryColors(values, settings, lightTheme) {
   return out
 }
 
+// Hardware-reported CPU power limit, or a TDP-class fallback from the model
+// name when the kernel exposes energy without a cap (for example AMD RAPL or
+// mobile APUs without power1_cap).
+function cpuPowerLimit(cpu) {
+  if (!cpu) return 0
+  if (finiteWatts(cpu.powerLimit) && Number(cpu.powerLimit) > 0) return Number(cpu.powerLimit)
+  var model = String(cpu.model || "")
+  if (!model) return 0
+  if (/\b(Threadripper|EPYC)\b/i.test(model)) return 280
+  if (/\b(\d{3,5}[A-Z]?U|\d{4}P|\d{3}V)\b/i.test(model)) return 28
+  if (/\b(\d{3,5}HX|HX\s+\d{3})\b/i.test(model)) return 90
+  if (/\b(\d{3,5}HS?)\b/i.test(model)) return 54
+  if (/\b(Ryzen\s+9|Core.*i9|Ultra\s+9)\b/i.test(model)) return 170
+  if (/\b(Ryzen\s+7|Core.*i7|Ultra\s+7)\b/i.test(model)) return 125
+  if (/\b(Ryzen\s+[35]|Core.*i[35]|Ultra\s+[35])\b/i.test(model)) return 88
+  return 0
+}
+
+// Power draw as a percentage of the device's reported power limit, or null
+// when either reading is unavailable.
+function powerPercent(watts, limit) {
+  if (!finiteWatts(watts)) return null
+  var max = Number(limit)
+  if (!isFinite(max) || max <= 0) return null
+  return clamp(Number(watts) / max * 100, 0, 100)
+}
+
+function powerHistoryColors(values, limit, settings, lightTheme) {
+  if (!flag(settings, "utilizationColors")) return []
+  var max = Number(limit)
+  if (!isFinite(max) || max <= 0) return []
+  var out = []
+  var list = Array.isArray(values) ? values : []
+  for (var i = 0; i < list.length; i++) {
+    out.push(utilizationColor(settings, powerPercent(list[i], max), lightTheme))
+  }
+  return out
+}
+
 // Bar readout looks: graph, ring, text (figure only), both (graph + figure),
-// ring-text (ring + figure).
-var STYLES = ["graph", "ring", "text", "both", "ring-text"]
+// ring-text (ring + figure), watts (wattage figure), graph-watts (wattage graph + figure).
+var STYLES = ["graph", "ring", "text", "both", "ring-text", "watts", "graph-watts"]
 
 function normalizeStyle(value) {
   var mode = String(value || "").toLowerCase().replace("+", "-").replace("_", "-")
   if (mode === "ringtext" || mode === "ring-figure") mode = "ring-text"
   if (mode === "graph-text") mode = "both"
+  if (mode === "wattage" || mode === "power") mode = "watts"
+  if (mode === "graph-wattage" || mode === "graph-power" || mode === "graphwatts") mode = "graph-watts"
   return STYLES.indexOf(mode) !== -1 ? mode : ""
 }
 
-// Style choices offered for one module: rings only where fullness means something.
+// Style choices offered for one module: rings only where fullness means something,
+// wattage only where the module reports power draw.
 function styleOptions(module) {
   var def = moduleDef(module)
   var out = []
@@ -747,7 +884,23 @@ function styleOptions(module) {
   out.push({ value: "text", label: "Figure" })
   if (def.graph) out.push({ value: "both", label: "Graph and figure" })
   if (def.ring) out.push({ value: "ring-text", label: "Ring and figure" })
+  if (def.watts) {
+    out.push({ value: "watts", label: "Wattage" })
+    if (def.graph) out.push({ value: "graph-watts", label: "Graph and wattage" })
+  }
   return out
+}
+
+// Fold a look onto one the module supports (for example, a VRAM readout
+// sharing a GPU's wattage look, or a non-power module inheriting a global style).
+function effectiveStyle(module, style) {
+  var mode = normalizeStyle(style) || "both"
+  var def = moduleDef(module)
+  if (!def.watts) {
+    if (mode === "watts") return "text"
+    if (mode === "graph-watts") return def.graph ? "both" : "text"
+  }
+  return mode
 }
 
 function isSaved(settings, key) {
@@ -760,15 +913,16 @@ function isSaved(settings, key) {
 function moduleStyle(settings, module) {
   var key = module + "Style"
   var global = normalizeStyle(settingValue(settings, "style")) || "both"
-  if (isSaved(settings, key)) return normalizeStyle(settings[key]) || global
-  if (isSaved(settings, "style")) return global
-  return normalizeStyle(SETTINGS[key]) || global
+  if (isSaved(settings, key)) return effectiveStyle(module, normalizeStyle(settings[key]) || global)
+  if (isSaved(settings, "style")) return effectiveStyle(module, global)
+  return effectiveStyle(module, normalizeStyle(SETTINGS[key]) || global)
 }
 
 // A disk readout's look folded onto picture / figure / both.
 function diskLook(style) {
   if (style === "ring") return "graph"
-  if (style === "ring-text") return "both"
+  if (style === "ring-text" || style === "graph-watts") return "both"
+  if (style === "watts") return "text"
   return normalizeStyle(style) || "both"
 }
 
@@ -809,6 +963,15 @@ function parseTabs(raw) {
     if (PANEL_TABS.indexOf(id) !== -1 && out.indexOf(id) === -1) out.push(id)
   }
   return out
+}
+
+// True when the bar's module list was saved empty, as when every readout is
+// switched off on the Settings page: the bar then shows only the CPU glyph.
+// An unset list means the defaults, not an empty bar.
+function barIconOnly(settings) {
+  var raw = settings ? settings.modules : undefined
+  if (raw === undefined || raw === null) return false
+  return parseModules(raw).length === 0
 }
 
 function parseModules(raw) {
@@ -1025,6 +1188,14 @@ function wattsParts(watts) {
   return text ? { value: text.slice(0, -2), unit: "W" } : { value: "—", unit: "" }
 }
 
+// Bar-width-friendly wattage: "0W", "4.3W", "20W", "132W", or a dash when unavailable.
+function compactWatts(watts) {
+  if (!finiteWatts(watts)) return "\u2014"
+  var w = Number(watts)
+  if (Math.round(w * 10) === 0) return "0W"
+  return (w < 9.95 ? w.toFixed(1) : String(Math.round(w))) + "W"
+}
+
 // Bar-width-friendly clock, shown instead of a load figure by a card that
 // reports no utilisation.
 function compactFreq(mhz) {
@@ -1079,13 +1250,17 @@ function deviceScale(window) {
 // fractional scale doesn't round one bar to one pixel and the next to two
 // or close a gap. Bars are right-aligned; `slot(i)` gives the left edge
 // and width of the i-th visible bar (0 = oldest) in logical pixels.
-function barLayout(width, barWidth, gap, scale) {
+function barLayout(width, barWidth, gap, scale, historyLength) {
   var s = scale > 0 ? scale : 1
   var total = Math.max(0, Math.round((Number(width) || 0) * s))
   var bar = Math.max(1, Math.round((Number(barWidth) || 0) * s))
   var space = Math.max(1, Math.round((Number(gap) || 0) * s))
   var pitch = bar + space
   var capacity = Math.max(1, Math.floor((total + space) / pitch))
+  // For short histories distribute whole pixels across the available
+  // slots. Keep empty slots on the left while samples accumulate.
+  var stretch = historyLength > 0 && capacity > historyLength
+  if (stretch) capacity = Math.floor(historyLength)
   return {
     capacity: capacity,
     scale: s,
@@ -1093,6 +1268,11 @@ function barLayout(width, barWidth, gap, scale) {
     // logical pixel thick.
     line: Math.max(1, Math.round(s)) / s,
     slot: function(i) {
+      if (stretch) {
+        var x = Math.round(i * (total + space) / capacity)
+        var end = Math.round((i + 1) * (total + space) / capacity) - space
+        return { x: x / s, width: (end - x) / s }
+      }
       return { x: (total - (capacity - i) * pitch + space) / s, width: bar / s }
     }
   }
@@ -1414,7 +1594,7 @@ function linkSpeedText(iface) {
 
 function emptyHistory() {
   return {
-    cpuUser: [], cpuSystem: [], cpuTotal: [], gpu: [], gpus: {}, gpuMemory: { gpus: {} },
+    cpuUser: [], cpuSystem: [], cpuTotal: [], gpu: [], gpus: {}, gpuMemory: { gpus: {} }, gpuPower: { gpus: {} },
     memUsed: [], memPressure: [],
     netRx: [], netTx: [], diskRead: [], diskWrite: [], disks: {},
     battery: [], batteryCharging: [],

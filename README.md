@@ -19,8 +19,8 @@ OmaStats is an independent project and is not affiliated with Bjango.
 
 | Module  | Bar readout                         | Panel                                                                 |
 |---------|-------------------------------------|-----------------------------------------------------------------------|
-| CPU     | glyph · user/system history · %     | User/system history, package power, per-core rings, load, uptime, top processes |
-| GPU     | one readout per GPU · history · %   | Its own tab, with aligned load and VRAM histories when reported, and the processes using each card |
+| CPU     | glyph · user/system or power history · % or W | User/system history, package power, per-core rings, load, uptime, top processes |
+| GPU     | one readout per GPU · load or power history · % or W | Its own tab, with aligned load and VRAM histories when reported, and the processes using each card |
 | Memory  | glyph · used history · %            | Swap, memory and memory pressure rings, breakdown, processes          |
 | Disks   | per disk: read/write history and rates, space used | Internal, external and network volumes; click one for its drive's activity, latency, queue and processes; I/O pressure; problems that slow a drive down, each with a Fix button |
 | Network | glyph · up/down history · rates     | Upload/download, interfaces, public and local IPs, traffic per process |
@@ -33,8 +33,9 @@ one GPU gets a readout per card, each tagged in the bar (`NVD`, `AMD`, `INT`);
 the Settings page picks which ones appear in the bar. The firmware boot display
 leads, followed by the other cards in PCI address order. The GPU tab always
 shows every detected card, including cards whose telemetry is unavailable.
-Intel's i915/xe drivers publish no utilisation counter through sysfs, so an
-Intel readout carries its clock and temperature and reports no load. AMD cards also show their memory clock, which reveals VRAM stuck at full speed
+On always-on Intel Xe devices, OmaStats estimates render activity from
+the change in GT0 idle residency between samples and reads the GT0 clock.
+Media engines are separate. Missing counters or temperature sensors stay blank. AMD cards also show their memory clock, which reveals VRAM stuck at full speed
 while idle (several monitors or a high refresh rate), a common cause of high
 idle power. Every read
 of an awake AMD card restarts its runtime-suspend timer, so while such a card
@@ -96,6 +97,17 @@ Memory pressure is the share of the last ten seconds in which some task was
 waiting for memory (reclaim, swap-in, decompression), from
 `/proc/pressure/memory`; the ring's caption is the share in which every task
 was. Used memory alone cannot say whether a machine is short of it; stalls can.
+
+On the Memory page, the arrow in a process group opens its members, with PID,
+resident memory and Hyprland windows. A window's × sends a normal close request.
+The × for a process with no client in the current Hyprland session asks before
+sending `SIGTERM`. **Close group…** shows how many windows and background
+processes you are about to act on. It uses only the confirmed selection and skips
+targets that exit or change before the request. Actions are available for
+processes owned by your user, with session-critical processes protected. A
+truncated group offers individual actions only. Window closing uses Hyprland's
+stable window IDs. Process actions require a readable list of Hyprland clients
+and Linux pidfd support.
 
 The Disks page groups volumes as internal, external (USB, removable, or behind
 a port the firmware marks external, such as Thunderbolt) and network (NFS, SMB,
@@ -203,7 +215,8 @@ Open the panel and click the gear at the right end of the tab strip (or press `s
 - **Bar**: switch each module's readout on or off, order them with the arrows,
   and pick each one's look: a mini history graph, a fullness ring (CPU, GPU,
   memory, disk capacity, battery charge), a figure, or a graph or ring with the
-  figure. Disks get a readout for each device you tick (or all disks together),
+  figure. CPU and GPU also offer wattage alone or a wattage history graph with
+  the wattage figure. Disks get a readout for each device you tick (or all disks together),
   each showing read/write speed, space used, or both; the Sensors readout
   shows whichever temperatures and fans you tick. GPU memory can get its own
   VRAM readout beside each selected GPU, drawn in the GPU readout's look. On a
@@ -215,13 +228,27 @@ Open the panel and click the gear at the right end of the tab strip (or press `s
   (30 s to 1 h, in steps such as 4, 10 and 30 minutes),
   bar graph width, optional utilization colors, and a reset.
 
+**Pressure colors on labels** use the theme’s warning and danger colors.
+Hover over a readout for the measurement. CPU and memory show the share of
+the last 10 seconds when at least one task was waiting (Linux PSI, 10% and
+40%). Disk labels use mean request latency (20 and 80 ms, or 100 and 400 ms
+for rotating disks). All disks shows the worst grade, then the longest delay.
+GPU and VRAM use load and occupancy (85% and 95%). Network uses the busier
+direction of the default link (80% and 95% of its reported speed). These
+capacity readings do not measure stalls or Internet speed. Missing readings
+leave the label unchanged. Disable the colors under Settings → General.
+
 Utilization colors are off by default. When enabled, they grade CPU, GPU load,
-GPU memory, and system memory bar figures and graph samples. The GPU tab's load
+GPU memory, system memory, and CPU/GPU wattage bar figures and graph samples
+(wattage is graded against each device's reported power limit: RAPL PL1 / APU
+PPT cap for CPU with a model-class fallback when the kernel omits a cap, and
+`power.limit` or hwmon `power*_cap` for GPU). The GPU tab's load
 and VRAM histories use the same grades. CPU, GPU load, GPU memory, system memory,
 and disk capacity rings are graded too, along with disk capacity figures. The displayed
 rounded percentage selects low below 25%, normal 25–59%,
 warning 60–84%, or critical 85% and higher. Each grade accepts a `#RRGGBB`
-color. Disk and network transfer rates, battery, sensors, and other panel graphs
+color. Disk and network transfer rates, battery, sensors, wattage readouts
+without a reported power limit, and other panel graphs
 and rings keep their theme colors. The default green, blue, orange, and red shades
 adapt to light and dark bars and popups. A custom hex color stays fixed across
 themes; clear its field to return to the theme-aware default.
@@ -237,17 +264,29 @@ the shell re-applies older settings to the widget. Disks are saved by their
 temperature sensors that share a driver (two NVMe drives, two DIMMs) by the
 device they sit on, so a choice stays with the same hardware when the kernel
 numbers `nvme0n1` and `nvme1n1` the other way round on the next boot. Disks
-saved by kernel name in earlier versions are switched to their id
-automatically. The same keys can be edited there by hand or through
-Setup → Plugins:
+saved by kernel name and sensors saved by driver alone in earlier versions
+still work: they are matched to this machine's devices as they are read, and
+saved by id the next time you change them on the Settings page. The widget
+never rewrites them by itself.
+
+One `shell.json` can be shared by several machines. Drives in `barDisks` that
+a machine does not have are skipped, so listing every machine's drives shows
+each machine its own (and one readout for all disks on a machine with none of
+them); editing the disks on the Settings page keeps the other machines'
+entries. With `barGpus` set to `discrete`, a GPU readout shows each machine's
+discrete cards, its integrated GPU when that is all it has, and nothing on a
+machine without a GPU. Prefer `discrete` over PCI addresses in a shared file,
+since two machines often have different cards at `0000:01:00.0`. The same keys
+can be edited there by hand or through Setup → Plugins:
 
 | Key                       | Default                                   | Meaning                                                   |
 |---------------------------|-------------------------------------------|-----------------------------------------------------------|
-| `modules`                 | `cpu,memory,network,gpu,disks`            | Bar readouts, in order: `cpu gpu memory disks network sensors battery` |
-| `style`                   | `both`                                    | Default look of a readout: `graph`, `ring`, `text`, `both` (graph and figure), or `ring-text` |
-| `cpuStyle` … `batteryStyle` | CPU and GPU `graph`, memory `ring`, disks `graph`, others *(inherit)* | Per-module override of `style`. Until either is saved, the defaults shown apply; a bar whose `style` was saved before 1.8 keeps it for every module |
+| `modules`                 | `cpu,memory,network,gpu,disks`            | Bar readouts, in order: `cpu gpu memory disks network sensors battery`. Empty shows a CPU icon that opens the panel |
+| `style`                   | `both`                                    | Default look of a readout: `graph`, `ring`, `text`, `both` (graph and figure), `ring-text`, or the CPU and GPU wattage looks `watts` and `graph-watts` (other readouts then show `text`, or `both` where they have a graph) |
+| `cpuStyle` … `batteryStyle` | CPU and GPU `graph`, memory `ring`, disks `graph`, others *(inherit)* | Per-module override of `style`. CPU and GPU also accept `watts` (wattage figure) and `graph-watts` (wattage history graph and figure). Until either is saved, the defaults shown apply; a bar whose `style` was saved before 1.8 keeps it for every module |
 | `tabs`                    | `cpu,gpu,memory,disks,network,sensors,power` | Tabs shown in the panel; `battery` reads as `power`  |
 | `graphWidth`              | `36`                                      | Width of each mini graph in the bar                       |
+| `pressureLabels` | `true` | Highlight stalls, latency and high load on bar labels |
 | `barLabels`               | `text`                                    | `text` stacks the module's letters vertically (across a vertical bar), `inline` writes the short name horizontally on one line, `icon` uses glyphs |
 | `barDisks`                | *(follows `disksSource`, space used)*     | Disk readouts as `disk:show`, e.g. `all:speed,nvme-Samsung_SSD_970_EVO_Plus_1TB_S4EWNF0M921645X:both`; `show` is `speed`, `used` or `both`, `none` hides them |
 | `disksSource`             | `all`                                     | Disks page activity when the panel opens: `all` or a disk's by-id name |

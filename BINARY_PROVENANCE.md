@@ -59,8 +59,11 @@ narrow:
 Each helper is passed a fixed argument structure without shell evaluation.
 Missing helpers simply make the corresponding optional field unavailable.
 
-The sampler never changes the system. The Disks page's Fix buttons are the
-only path that does, and only on a click: the panel opens the user's terminal
+The sampler remains read-only. The Memory page invokes a separate
+`process-actions.py` helper to inspect groups on demand. A close action
+requests that Hyprland close a selected window. Background termination
+requires confirmation, checks ownership and process identity, and uses
+a Linux pidfd. The Disks page's Fix buttons open the user's terminal
 through `xdg-terminal-exec` with a fixed script from `Model.js`, which shows
 each command and asks before running it with `sudo`. Device and volume names
 reach that script as separate arguments, and only when they consist of plain

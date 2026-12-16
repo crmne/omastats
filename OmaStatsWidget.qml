@@ -26,23 +26,11 @@ Panel {
   // The GPU module expands to one readout per card the user picked, so each
   // entry carries its own PCI address and bar tag.
   readonly property var gpuReadouts: Model.selectedGpus(service ? service.snapshot : ({}), barGpus)
-  // Likewise the disks module: one readout per entry in barDisks, each saved
-  // by the drive's id and shown under its current kernel name. A device that
-  // has gone away is dropped once the sampler has reported any disk.
-  readonly property var diskReadouts: {
-    var snapshot = service ? service.snapshot : null
-    var perDisk = snapshot && snapshot.disks ? (snapshot.disks.perDisk || {}) : {}
-    var known = Object.keys(perDisk).length > 0
-    var list = Model.barDisksHere(snapshot, settings)
-    var out = []
-    for (var i = 0; i < list.length; i++) {
-      var name = Model.resolveDisk(snapshot, list[i].disk)
-      if (name === "" && known) continue
-      out.push({ disk: name || list[i].disk, show: list[i].show })
-    }
-    return out
-  }
+  readonly property var diskReadouts: Model.barDiskReadouts(service ? service.snapshot : null, settings)
+  // Every readout switched off: the bar shows one CPU glyph that opens the panel.
+  readonly property bool iconOnly: Model.barIconOnly(settings)
   readonly property var barModules: {
+    if (iconOnly) return []
     var out = []
     for (var i = 0; i < configuredModules.length; i++) {
       var id = configuredModules[i]
@@ -97,6 +85,13 @@ Panel {
   property bool searchActive: false
   property var searchField: null
   property bool fullHeld: false
+
+  // Keep an already confirmed request running when its page is unloaded.
+  readonly property alias processActions: memoryActions
+  UI.ProcessActions {
+    id: memoryActions
+    available: root.opened && root.currentTab === "memory" && Model.flag(root.settings, "showProcesses")
+  }
 
   function setProcessesExpanded(value) {
     processesExpanded = value === true
@@ -250,16 +245,9 @@ Panel {
     }
   }
 
-  // Disks and sensors saved by kernel name or hwmon driver alone can point at
-  // another device after a reboot. Once the sampler reports identities,
-  // save those instead.
-  readonly property var stableSettings: Model.stableSettings(settings, service ? service.snapshot : null)
-  onStableSettingsChanged: if (stableSettings) Qt.callLater(adoptStableSettings)
-
-  function adoptStableSettings() {
-    var changes = Model.stableSettings(settings, service ? service.snapshot : null)
-    for (var key in changes) persist(key, changes[key])
-  }
+  // Legacy sensor ids are resolved locally without rewriting shared settings.
+  readonly property string barSensorIds: String(Model.settingValue(
+    Model.withStableSettings({ barSensors: barSensors }, service ? service.snapshot : null), "barSensors") || "cpu")
 
   function resetSettings() {
     persist("gpuTabVersion", 1)
@@ -267,8 +255,14 @@ Panel {
     for (var key in defaults) persist(key, defaults[key])
   }
 
-  implicitWidth: readouts.implicitWidth + Style.space(2)
-  implicitHeight: vertical ? readouts.implicitHeight : barSize
+  implicitWidth: (iconOnly ? iconButton.implicitWidth : readouts.implicitWidth) + Style.space(2)
+  implicitHeight: vertical ? (iconOnly ? iconButton.implicitHeight : readouts.implicitHeight) : barSize
+
+  function onBarButton(id, button) {
+    if (button === Qt.LeftButton) toggleModule(id)
+    else if (button === Qt.RightButton && bar) bar.run("omarchy-launch-or-focus-tui btop")
+    else if (button === Qt.MiddleButton) refresh()
+  }
 
   onOpenedChanged: {
     if (!service) return
@@ -311,6 +305,7 @@ Panel {
   Grid {
     id: readouts
     anchors.centerIn: parent
+    visible: !root.iconOnly
     columns: root.vertical ? 1 : root.barModules.length
     rows: root.vertical ? root.barModules.length : 1
     columnSpacing: 0
@@ -332,16 +327,22 @@ Panel {
         temperatureUnit: root.temperatureUnit
         disksSource: modelData.disk || "all"
         diskShow: modelData.diskShow || "speed"
-        barSensors: root.barSensors
+        barSensors: root.barSensorIds
         settings: root.settings
         labelMode: root.barLabels
-        onActivated: function(id, button) {
-          if (button === Qt.LeftButton) root.toggleModule(id)
-          else if (button === Qt.RightButton && root.bar) root.bar.run("omarchy-launch-or-focus-tui btop")
-          else if (button === Qt.MiddleButton) root.refresh()
-        }
+        onActivated: function(id, button) { root.onBarButton(id, button) }
       }
     }
+  }
+
+  WidgetButton {
+    id: iconButton
+    anchors.centerIn: parent
+    visible: root.iconOnly
+    bar: root.bar
+    text: Model.moduleDef("cpu").icon
+    tooltipText: "OmaStats"
+    onPressed: function(button) { root.onBarButton("cpu", button) }
   }
 
   KeyboardPanel {

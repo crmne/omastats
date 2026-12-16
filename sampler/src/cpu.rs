@@ -3,7 +3,7 @@ use crate::util::{
 };
 use crate::pm;
 use serde_json::{json, Value};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const TEMP_PREFERENCE: [&str; 6] = [
     "k10temp",
@@ -13,6 +13,10 @@ const TEMP_PREFERENCE: [&str; 6] = [
     "soc_thermal",
     "acpitz",
 ];
+
+/// How often the package power cap is read again: firmware and power profiles
+/// change it while the sampler runs.
+const LIMIT_REFRESH: Duration = Duration::from_secs(10);
 
 pub struct CpuSampler {
     prev_total: Option<Vec<u64>>,
@@ -33,11 +37,17 @@ pub struct CpuSampler {
 /// by anyone, so that stands in for RAPL there.
 enum PowerSource {
     Rapl {
-        /// energy_uj and max_energy_range_uj of each package.
+        /// Zone directory and max_energy_range_uj of each package.
         packages: Vec<(String, u64)>,
+        limit: Option<f64>,
+        limit_at: Option<Instant>,
         prev: Option<(Vec<u64>, Instant)>,
     },
-    Ppt(String),
+    Ppt {
+        path: String,
+        limit: Option<f64>,
+        limit_at: Option<Instant>,
+    },
     None,
 }
 
@@ -49,35 +59,81 @@ impl PowerSource {
             let is_package = zone.matches(':').count() == 1
                 && read_text(format!("{base}/name"))
                     .is_some_and(|name| name.starts_with("package"));
-            let energy = format!("{base}/energy_uj");
-            if is_package && std::fs::File::open(&energy).is_ok() {
+            if is_package && std::fs::File::open(format!("{base}/energy_uj")).is_ok() {
                 let range = read_text(format!("{base}/max_energy_range_uj"))
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(0);
-                packages.push((energy, range));
+                packages.push((base, range));
             }
         }
         if !packages.is_empty() {
             packages.sort();
             return PowerSource::Rapl {
                 packages,
+                limit: None,
+                limit_at: None,
                 prev: None,
             };
         }
         match apu_package_power() {
-            Some(path) => PowerSource::Ppt(path),
+            Some(path) => PowerSource::Ppt {
+                path,
+                limit: None,
+                limit_at: None,
+            },
             None => PowerSource::None,
+        }
+    }
+
+    /// The package power cap in watts, read again every LIMIT_REFRESH.
+    fn limit(&mut self, now: Instant) -> Option<f64> {
+        let due = |at: &Option<Instant>| {
+            at.is_none_or(|at| now.duration_since(at) >= LIMIT_REFRESH)
+        };
+        match self {
+            PowerSource::Rapl {
+                packages,
+                limit,
+                limit_at,
+                ..
+            } => {
+                if due(limit_at) {
+                    // A refresh that cannot read every cap leaves the last total.
+                    *limit = rapl_limit(packages).or(*limit);
+                    *limit_at = Some(now);
+                }
+                *limit
+            }
+            PowerSource::Ppt {
+                path,
+                limit,
+                limit_at,
+            } => {
+                if due(limit_at) {
+                    // A read that fails leaves the cap as it was.
+                    let cap = std::path::Path::new(path.as_str())
+                        .parent()
+                        .and_then(|dir| dir.to_str())
+                        .and_then(apu_power_limit);
+                    *limit = cap.map(round1).or(*limit);
+                    *limit_at = Some(now);
+                }
+                *limit
+            }
+            PowerSource::None => None,
         }
     }
 
     /// Package power in watts.
     fn watts(&mut self) -> Option<f64> {
         match self {
-            PowerSource::Rapl { packages, prev } => {
+            PowerSource::Rapl { packages, prev, .. } => {
                 let now = Instant::now();
                 let energy: Option<Vec<u64>> = packages
                     .iter()
-                    .map(|(path, _)| read_text(path).and_then(|v| v.parse().ok()))
+                    .map(|(zone, _)| {
+                        read_text(format!("{zone}/energy_uj")).and_then(|v| v.parse().ok())
+                    })
                     .collect();
                 let energy = energy?;
                 let watts = prev.as_ref().and_then(|(before, at)| {
@@ -98,10 +154,51 @@ impl PowerSource {
                 *prev = Some((energy, now));
                 watts
             }
-            PowerSource::Ppt(path) => pm::read_hwmon_f64(path).map(ppt_watts),
+            PowerSource::Ppt { path, .. } => pm::read_hwmon_f64(path).map(ppt_watts),
             PowerSource::None => None,
         }
     }
+}
+
+/// Sustained power limit for one RAPL package zone, in watts. Prefers the
+/// long-term PL1 constraint and falls back to its nominal max power when PL1
+/// is absent or set to a board's "unlimited" sentinel (above 1000 W).
+fn rapl_package_limit(base: &str) -> Option<f64> {
+    let idx = (0..4)
+        .find(|i| read_text(format!("{base}/constraint_{i}_name")).as_deref() == Some("long_term"))
+        .unwrap_or(0);
+    let plausible = |path: String| {
+        read_text(path)
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|uw| uw / 1e6)
+            .filter(|w| *w > 0.0 && *w <= 1000.0)
+    };
+    plausible(format!("{base}/constraint_{idx}_power_limit_uw"))
+        .or_else(|| plausible(format!("{base}/constraint_{idx}_max_power_uw")))
+}
+
+/// Combined cap of the RAPL packages, in watts, only when every package
+/// reports one: a partial sum would pass for a lower limit than the machine has.
+fn rapl_limit(packages: &[(String, u64)]) -> Option<f64> {
+    packages
+        .iter()
+        .map(|(zone, _)| rapl_package_limit(zone))
+        .sum::<Option<f64>>()
+        .map(round1)
+}
+
+/// Package power cap reported beside an APU's PPT reading, in watts.
+fn apu_power_limit(hwmon: &str) -> Option<f64> {
+    for key in ["power1_cap", "power1_cap_default", "power1_cap_max"] {
+        let path = format!("{hwmon}/{key}");
+        if let Some(raw) = pm::read_hwmon_f64(&path) {
+            let watts = ppt_watts(raw);
+            if watts > 0.0 && watts <= 1000.0 {
+                return Some(watts);
+            }
+        }
+    }
+    None
 }
 
 /// Watts from an APU's PPT. hwmon reports microwatts, but amdgpu on some
@@ -403,9 +500,11 @@ impl CpuSampler {
             .and_then(read_i64)
             .map(|raw| round1(raw as f64 / 1000.0));
         let power = self.power.watts().map(round1);
+        let power_limit = self.power.limit(Instant::now());
 
         json!({
             "total": round1(busy),
+            "pressureSome": crate::util::read_pressure("cpu").0,
             "user": round1(user),
             "system": round1(system),
             "iowait": round1(iowait),
@@ -420,6 +519,7 @@ impl CpuSampler {
             "efficiency": self.efficiency,
             "temp": temp,
             "power": power,
+            "powerLimit": power_limit,
         })
     }
 }
@@ -442,5 +542,64 @@ mod tests {
         assert_eq!(energy_delta(200, 9_800, 10_000), 400);
         // Without a known range a backwards counter is a reset, not a spike.
         assert_eq!(energy_delta(200, 9_800, 0), 0);
+    }
+
+    #[test]
+    fn rapl_limit_prefers_pl1_and_skips_unlimited_sentinels() {
+        let dir = std::env::temp_dir().join(format!("omastats-rapl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("constraint_0_name"), "long_term\n").unwrap();
+        std::fs::write(dir.join("constraint_0_power_limit_uw"), "180000000\n").unwrap();
+        std::fs::write(dir.join("constraint_0_max_power_uw"), "65000000\n").unwrap();
+        let base = dir.to_string_lossy().to_string();
+        assert_eq!(rapl_package_limit(&base), Some(180.0));
+        // Boards with "Remove All Limits" report 4095 W; fall back to nominal max.
+        std::fs::write(dir.join("constraint_0_power_limit_uw"), "4095000000\n").unwrap();
+        assert_eq!(rapl_package_limit(&base), Some(65.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rapl_limit_needs_every_package_and_follows_a_changed_cap() {
+        let dir = std::env::temp_dir().join(format!("omastats-rapl-sum-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let zone = |name: &str| {
+            let zone = dir.join(name);
+            std::fs::create_dir_all(&zone).unwrap();
+            std::fs::write(zone.join("constraint_0_name"), "long_term\n").unwrap();
+            (zone.to_string_lossy().to_string(), 0)
+        };
+        let cap = |name: &str, watts: u64| {
+            let path = dir.join(name).join("constraint_0_power_limit_uw");
+            std::fs::write(path, format!("{}\n", watts * 1_000_000)).unwrap();
+        };
+        let packages = vec![zone("package-0"), zone("package-1")];
+        cap("package-0", 180);
+        // One package without a cap leaves the machine's total unknown.
+        assert_eq!(rapl_limit(&packages), None);
+        cap("package-1", 180);
+        assert_eq!(rapl_limit(&packages), Some(360.0));
+
+        let mut source = PowerSource::Rapl {
+            packages,
+            limit: None,
+            limit_at: None,
+            prev: None,
+        };
+        let start = Instant::now();
+        assert_eq!(source.limit(start), Some(360.0));
+        cap("package-0", 30);
+        cap("package-1", 30);
+        // The cap is read again only once LIMIT_REFRESH has passed.
+        assert_eq!(source.limit(start + LIMIT_REFRESH - Duration::from_secs(1)), Some(360.0));
+        assert_eq!(source.limit(start + LIMIT_REFRESH), Some(60.0));
+        // A cap that cannot be read keeps the last total until it is back.
+        let lost = dir.join("package-1").join("constraint_0_power_limit_uw");
+        std::fs::remove_file(lost).unwrap();
+        assert_eq!(source.limit(start + LIMIT_REFRESH * 2), Some(60.0));
+        cap("package-1", 45);
+        assert_eq!(source.limit(start + LIMIT_REFRESH * 3), Some(75.0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

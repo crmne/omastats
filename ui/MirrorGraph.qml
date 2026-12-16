@@ -17,6 +17,7 @@ Item {
   property color downColor: Commons.Color.accent
   property real floor: 10240      // 10 KB/s keeps an idle link from looking busy
   property real headroom: 1.08
+  property int historyLength: 0
   property int barWidth: 2
   property int gap: 1
   property color midlineColor: Util.alpha(Commons.Color.popups.text, 0.18)
@@ -24,7 +25,7 @@ Item {
   // Bars snap to the window's device pixels; Screen's ratio is a whole
   // number on a fractional-scale output, between them.
   readonly property real deviceScale: Model.deviceScale(root.QsWindow.window)
-  readonly property var layout: Model.barLayout(width, barWidth, gap, deviceScale)
+  readonly property var layout: Model.barLayout(width, barWidth, gap, deviceScale, historyLength)
   readonly property int capacity: layout.capacity
   readonly property real peakUp: computePeak(up)
   readonly property real peakDown: computePeak(down)
