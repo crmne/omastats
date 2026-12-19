@@ -176,6 +176,7 @@ fn main() {
     // Prime the delta-based samplers so the first line already carries rates.
     let mut last = Instant::now();
     let _ = cpu.sample();
+    gpu.prime();
     let _ = disks.sample(1.0, util::now_secs());
     let _ = net.sample(1.0, util::now_secs(), detail_flag > 0);
     if detail_flag > 0 {
