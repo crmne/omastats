@@ -762,7 +762,9 @@ def runtime_state(device: str) -> float | str:
     if not status:
         return "on"
     ms = read_int(f"{device}/power/autosuspend_delay_ms")
-    return ms / 1000 if ms is not None and ms >= 0 else DEFAULT_SUSPEND_DELAY
+    if ms is None:
+        return DEFAULT_SUSPEND_DELAY
+    return "on" if ms < 0 else ms / 1000
 
 
 def nvidia_access(states: list, opened: float | None, now: float) -> tuple[str, bool]:
@@ -868,20 +870,25 @@ def intel_busy(old: tuple[float, int] | None, now: float, idle: int) -> float | 
 
 def intel_idle_ms(entry: GpuCard) -> int | None:
     """Cumulative GT0 idle residency in ms for Intel `xe` and `i915`.
-    Skips `i915` RC6 counters when `rc6_enable` explicitly reports 0."""
+    Stops if `rc6_enable` explicitly reports 0 and sums any `rc6p`/`rc6pp`
+    deep-idle residency counters in the selected `i915` directory."""
     xe = read_int(f"{entry.device}/tile0/gt0/gtidle/idle_residency_ms")
     if xe is not None and xe >= 0:
         return xe
     card_dir = os.path.dirname(entry.device)
-    for enable, residency in (
-        (f"{card_dir}/gt/gt0/rc6_enable", f"{card_dir}/gt/gt0/rc6_residency_ms"),
-        (f"{card_dir}/power/rc6_enable", f"{card_dir}/power/rc6_residency_ms"),
-    ):
-        if read_int(enable) == 0:
-            continue
-        idle = read_int(residency)
-        if idle is not None and idle >= 0:
-            return idle
+    for directory in (f"{card_dir}/gt/gt0", f"{card_dir}/power"):
+        if read_int(f"{directory}/rc6_enable") == 0:
+            return None
+        base = read_int(f"{directory}/rc6_residency_ms")
+        if base is not None and base >= 0:
+            deep = read_int(f"{directory}/rc6p_residency_ms")
+            deepest = read_int(f"{directory}/rc6pp_residency_ms")
+            total = base
+            if deep is not None and deep >= 0:
+                total += deep
+            if deepest is not None and deepest >= 0:
+                total += deepest
+            return total
     return None
 
 
@@ -917,10 +924,18 @@ class GpuSampler:
         self.intel_idle: dict[str, tuple[float, int]] = {}
         # Last full reading per awake suspendable Intel card, reused during cooldown.
         self.intel_cached: dict[str, dict] = {}
+        # Awake Intel cards that just recorded a baseline without a rate yet.
+        self.intel_followup: set[str] = set()
         self._detect()
         # Start NVIDIA readings now, so the first sample already has them.
         if self._nvidia_gate() == "query":
             self._query_nvidia()
+
+    def needs_followup(self) -> bool:
+        """True when an awake suspendable Intel card recorded an initial
+        residency baseline without a rate yet and wants one follow-up read
+        inside its open read window."""
+        return bool(self.intel_followup)
 
     def prime(self, now: float | None = None) -> None:
         """Record an initial GT0 idle residency baseline for always-on or
@@ -1172,6 +1187,7 @@ class GpuSampler:
                 RUNTIME_PM.reset(entry.device)
                 self.intel_idle.pop(entry.slot, None)
                 self.intel_cached.pop(entry.slot, None)
+                self.intel_followup.discard(entry.slot)
                 results.append({
                     "id": entry.slot,
                     "name": entry.name or "Intel",
@@ -1182,6 +1198,7 @@ class GpuSampler:
                 })
                 continue
             if state != "on" and not RUNTIME_PM.allow(entry.device, now):
+                self.intel_followup.discard(entry.slot)
                 cached = self.intel_cached.get(entry.slot)
                 results.append(dict(cached) if cached else {
                     "id": entry.slot,
@@ -1202,12 +1219,18 @@ class GpuSampler:
                 continue
             sample = self._sample_card(entry)
             gt = f"{entry.device}/tile0/gt0"
+            needs_followup = False
             if sample["util"] is None:
                 old = self.intel_idle.pop(entry.slot, None)
                 idle = intel_idle_ms(entry)
                 if idle is not None:
                     sample["util"] = intel_busy(old, now, idle)
                     self.intel_idle[entry.slot] = (now, idle)
+                    needs_followup = old is None and state != "on"
+            if needs_followup:
+                self.intel_followup.add(entry.slot)
+            else:
+                self.intel_followup.discard(entry.slot)
             if sample["mhz"] is None:
                 sample["mhz"] = read_float(f"{gt}/freq0/act_freq")
                 if sample["mhz"] is None:
@@ -2961,7 +2984,9 @@ def main() -> int:
 
         payload: dict = {"seq": seq, "t": now, "elapsed": round(elapsed, 3), "interval": current_interval, "errors": []}
         # A freshly opened panel or page reads at once rather than waiting for
-        # the next once-a-second pass.
+        # the next once-a-second pass. Sample sensors and GPUs together before
+        # slow battery, process, or network work so both share the 500 ms
+        # runtime-PM read window.
         slow_due = cold_procs or cold_network or cold_gpu or last_slow is None or now_mono - last_slow >= 0.95
         if slow_due:
             try:
@@ -2969,6 +2994,12 @@ def main() -> int:
             except Exception as error:  # noqa: BLE001 - keep streaming on any sampler failure
                 sensors_cache = None
                 payload["errors"].append(f"sensors: {error}")
+        try:
+            payload["gpus"] = gpu.sample_all()
+        except Exception as error:  # noqa: BLE001
+            payload["gpus"] = None
+            payload["errors"].append(f"gpus: {error}")
+        if slow_due:
             try:
                 battery_cache = sample_battery()
             except Exception as error:  # noqa: BLE001
@@ -3010,7 +3041,6 @@ def main() -> int:
             last_slow = now_mono
         for key, fn in (
             ("cpu", cpu.sample),
-            ("gpus", gpu.sample_all),
             ("power", power.sample),
             ("mem", sample_memory),
             ("disks", lambda: disks.sample(elapsed, now)),
@@ -3042,7 +3072,8 @@ def main() -> int:
         if once:
             break
         spent = time.monotonic() - now_mono
-        controller.wake.wait(max(0.02, current_interval - spent))
+        target = min(current_interval, WARM_UP) if gpu.needs_followup() else current_interval
+        controller.wake.wait(max(0.02, target - spent))
         controller.wake.clear()
 
     gpu.stop()

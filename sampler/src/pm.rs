@@ -72,12 +72,13 @@ pub fn runtime(device: &str) -> Runtime {
     }
     match read_text(format!("{device}/power/runtime_status")).as_deref() {
         Some("suspended") | Some("suspending") => Runtime::Suspended,
-        Some(_) => Runtime::Awake(
-            read_text(format!("{device}/power/autosuspend_delay_ms"))
-                .and_then(|ms| ms.parse::<u64>().ok())
-                .map(Duration::from_millis)
-                .unwrap_or(DEFAULT_DELAY),
-        ),
+        Some(_) => match read_text(format!("{device}/power/autosuspend_delay_ms"))
+            .and_then(|ms| ms.parse::<i64>().ok())
+        {
+            Some(ms) if ms < 0 => Runtime::AlwaysOn,
+            Some(ms) => Runtime::Awake(Duration::from_millis(ms as u64)),
+            None => Runtime::Awake(DEFAULT_DELAY),
+        },
         None => Runtime::AlwaysOn,
     }
 }
@@ -268,6 +269,8 @@ mod tests {
         let device = fake_card("runtime", "auto", "active");
         let dev = device.to_string_lossy();
         assert_eq!(runtime(&dev), Runtime::Awake(Duration::from_secs(5)));
+        std::fs::write(device.join("power/autosuspend_delay_ms"), "-1\n").unwrap();
+        assert_eq!(runtime(&dev), Runtime::AlwaysOn);
         std::fs::write(device.join("power/autosuspend_delay_ms"), "x\n").unwrap();
         assert_eq!(runtime(&dev), Runtime::Awake(DEFAULT_DELAY));
         std::fs::write(device.join("power/runtime_status"), "suspended\n").unwrap();
