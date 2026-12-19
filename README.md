@@ -33,9 +33,14 @@ one GPU gets a readout per card, each tagged in the bar (`NVD`, `AMD`, `INT`);
 the Settings page picks which ones appear in the bar. The firmware boot display
 leads, followed by the other cards in PCI address order. The GPU tab always
 shows every detected card, including cards whose telemetry is unavailable.
-On always-on Intel Xe devices, OmaStats estimates render activity from
-the change in GT0 idle residency between samples and reads the GT0 clock.
-Media engines are separate. Missing counters or temperature sensors stay blank. AMD cards also show their memory clock, which reveals VRAM stuck at full speed
+On Intel GPUs, OmaStats estimates render activity from the change in GT0 idle
+residency between samples (`tile0/gt0/gtidle/idle_residency_ms` on `xe`, or
+`gt/gt0/rc6_residency_ms` and `power/rc6_residency_ms` on `i915` when RC6 is
+enabled) and reads the GT0 clock. Media engines are separate, and missing
+counters or temperature sensors stay blank. While an Intel card can
+runtime-suspend (`power/control` is `auto`), OmaStats leaves it alone while
+asleep (showing it as Off) and samples an awake card once per autosuspend
+delay so it can still sleep when idle; always-on cards update every second. AMD cards also show their memory clock, which reveals VRAM stuck at full speed
 while idle (several monitors or a high refresh rate), a common cause of high
 idle power. Every read
 of an awake AMD card restarts its runtime-suspend timer, so while such a card

@@ -75,6 +75,8 @@ class NvidiaAccessTests(unittest.TestCase):
         state = NAMESPACE["runtime_state"]
         # NVIDIA leaves the delay unreadable.
         self.assertEqual(state(str(device)), NAMESPACE["DEFAULT_SUSPEND_DELAY"])
+        (device / "power/autosuspend_delay_ms").write_text("-1\n")
+        self.assertEqual(state(str(device)), "on")
         (device / "power/autosuspend_delay_ms").write_text("2000\n")
         self.assertEqual(state(str(device)), 2.0)
         (device / "power/runtime_status").write_text("suspended\n")
@@ -110,14 +112,14 @@ class MemoryClockTests(unittest.TestCase):
 
 
 class RuntimePmTests(unittest.TestCase):
-    def card(self, control: str, status: str) -> tuple[Path, str]:
-        """A fake amdgpu PCI device with runtime PM files and one attribute."""
+    def card(self, control: str, status: str, driver: str = "amdgpu") -> tuple[Path, str]:
+        """A fake PCI device with runtime PM files and one attribute."""
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
         device = Path(root.name) / "0000:3b:00.0"
         (device / "power").mkdir(parents=True)
-        (Path(root.name) / "amdgpu").mkdir()
-        os.symlink(Path(root.name) / "amdgpu", device / "driver")
+        (Path(root.name) / driver).mkdir()
+        os.symlink(Path(root.name) / driver, device / "driver")
         (device / "power/control").write_text(f"{control}\n")
         (device / "power/runtime_status").write_text(f"{status}\n")
         (device / "power/autosuspend_delay_ms").write_text("5000\n")
@@ -151,6 +153,184 @@ class RuntimePmTests(unittest.TestCase):
             self.assertEqual(gate.read(str(device), busy, 100.0), "37")
             (device / "gpu_busy_percent").write_text("80\n")
             self.assertEqual(gate.read(str(device), busy, 101.0), "80")
+
+    def test_intel_cards_are_not_touched_while_suspended_and_share_the_awake_window(self):
+        for driver in ("i915", "xe"):
+            device, busy = self.card("auto", "active", driver=driver)
+            gate = NAMESPACE["RuntimePmGate"]()
+            self.assertTrue(gate.allow(str(device), 100.0))
+            self.assertEqual(gate.read(str(device), busy, 100.1), "37")
+            (device / "gpu_busy_percent").write_text("80\n")
+            self.assertFalse(gate.allow(str(device), 101.0))
+            self.assertEqual(gate.read(str(device), busy, 101.0), "37")
+            (device / "power/runtime_status").write_text("suspended\n")
+            self.assertFalse(gate.allow(str(device), 102.0))
+            self.assertEqual(gate.read(str(device), busy, 102.0), "")
+            (device / "power/runtime_status").write_text("active\n")
+            self.assertTrue(gate.allow(str(device), 103.0))
+            self.assertEqual(gate.read(str(device), busy, 103.0), "80")
+
+
+class IntelGpuTests(unittest.TestCase):
+    def fake_intel(self, driver: str, control: str, status: str):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        card_dir = Path(root.name) / "card1"
+        device = card_dir / "device"
+        (device / "power").mkdir(parents=True)
+        (Path(root.name) / driver).mkdir()
+        os.symlink(Path(root.name) / driver, device / "driver")
+        (device / "power/control").write_text(f"{control}\n")
+        (device / "power/runtime_status").write_text(f"{status}\n")
+        (device / "power/autosuspend_delay_ms").write_text("10000\n")
+        entry = NAMESPACE["GpuCard"].__new__(NAMESPACE["GpuCard"])
+        entry.kind = "intel"
+        entry.device = str(device)
+        entry.slot = "0000:00:02.0"
+        entry.name = "Intel Arc Graphics"
+        entry.boot_vga = True
+        entry.hwmon = None
+        entry.integrated = True
+        sampler = NAMESPACE["GpuSampler"].__new__(NAMESPACE["GpuSampler"])
+        sampler.cards = [entry]
+        sampler.latest = {}
+        sampler.lock = NAMESPACE["threading"].Lock()
+        sampler.proc = None
+        sampler.nvidia_slots = None
+        sampler.opened = None
+        sampler.querying = False
+        sampler.asleep = set()
+        sampler.intel_idle = {}
+        sampler.intel_cached = {}
+        sampler.intel_followup = set()
+        return card_dir, device, sampler
+
+    def test_intel_busy_computes_residency_delta(self):
+        busy = NAMESPACE["intel_busy"]
+        self.assertIsNone(busy(None, 102.0, 0))
+        self.assertIsNone(busy((100.0, 200), 102.0, 100))
+        self.assertEqual(busy((100.0, 200), 102.0, 1700), 25.0)
+        self.assertEqual(busy((100.0, 200), 102.0, 2201), 0.0)
+
+    def test_i915_rc6_residency_estimates_load_and_respects_rc6_enable(self):
+        card_dir, _, sampler = self.fake_intel("i915", "on", "active")
+        (card_dir / "gt/gt0").mkdir(parents=True)
+        (card_dir / "gt_cur_freq_mhz").write_text("1200\n")
+        (card_dir / "gt_max_freq_mhz").write_text("2350\n")
+        (card_dir / "gt/gt0/rc6_enable").write_text("1\n")
+        (card_dir / "gt/gt0/rc6_residency_ms").write_text("1000\n")
+
+        sampler.prime(100.0)
+        (card_dir / "gt/gt0/rc6_residency_ms").write_text("2400\n")
+        readings = sampler.sample_all(102.0)
+        self.assertAlmostEqual(readings[0]["util"], 30.0)
+        self.assertEqual(readings[0]["mhz"], 1200.0)
+        self.assertEqual(readings[0]["maxMhz"], 2350.0)
+
+        # Disabled GT0 RC6 must stop searching instead of falling back to power/rc6_residency_ms.
+        (card_dir / "power").mkdir()
+        (card_dir / "power/rc6_residency_ms").write_text("5000\n")
+        (card_dir / "gt/gt0/rc6_enable").write_text("0\n")
+        self.assertIsNone(sampler.sample_all(104.0)[0]["util"])
+
+        # Legacy single-GT i915 sums rc6, rc6p, and rc6pp from cardN/power/.
+        (card_dir / "gt/gt0/rc6_residency_ms").unlink()
+        (card_dir / "gt/gt0/rc6_enable").unlink()
+        (card_dir / "power/rc6_enable").write_text("7\n")
+        (card_dir / "power/rc6_residency_ms").write_text("5000\n")
+        (card_dir / "power/rc6p_residency_ms").write_text("1000\n")
+        (card_dir / "power/rc6pp_residency_ms").write_text("500\n")
+        self.assertIsNone(sampler.sample_all(105.0)[0]["util"])
+        (card_dir / "power/rc6_residency_ms").write_text("5500\n")
+        (card_dir / "power/rc6p_residency_ms").write_text("1500\n")
+        (card_dir / "power/rc6pp_residency_ms").write_text("1000\n")
+        self.assertEqual(sampler.sample_all(107.0)[0]["util"], 25.0)
+
+    def test_intel_runtime_pm_gates_awake_cards_and_skips_suspended_cards(self):
+        card_dir, device, sampler = self.fake_intel("i915", "auto", "active")
+        (card_dir / "gt/gt0").mkdir(parents=True)
+        (card_dir / "gt_cur_freq_mhz").write_text("900\n")
+        (card_dir / "gt/gt0/rc6_enable").write_text("1\n")
+        (card_dir / "gt/gt0/rc6_residency_ms").write_text("1000\n")
+
+        clock = [100.0]
+        with patch("time.monotonic", lambda: clock[0]), patch.dict(
+            NAMESPACE, {"RUNTIME_PM": NAMESPACE["RuntimePmGate"]()}
+        ):
+            sampler.prime()
+            clock[0] = 101.0
+            (card_dir / "gt/gt0/rc6_residency_ms").write_text("1700\n")
+            first = sampler.sample_all()
+            self.assertAlmostEqual(first[0]["util"], 30.0)
+            self.assertEqual(first[0]["mhz"], 900.0)
+
+            clock[0] = 105.0
+            (card_dir / "gt/gt0/rc6_residency_ms").write_text("999999\n")
+            (card_dir / "gt_cur_freq_mhz").write_text("2000\n")
+            cooling = sampler.sample_all()
+            self.assertAlmostEqual(cooling[0]["util"], 30.0)
+            self.assertEqual(cooling[0]["mhz"], 900.0)
+
+            clock[0] = 112.0
+            (card_dir / "gt/gt0/rc6_residency_ms").write_text("7200\n")
+            refreshed = sampler.sample_all()
+            self.assertEqual(refreshed[0]["util"], 50.0)
+            self.assertEqual(refreshed[0]["mhz"], 2000.0)
+
+            clock[0] = 113.0
+            (device / "power/runtime_status").write_text("suspended\n")
+            sleeping = sampler.sample_all()
+            self.assertTrue(sleeping[0]["asleep"])
+            self.assertTrue(sleeping[0]["integrated"])
+            self.assertIsNone(sleeping[0]["util"])
+            self.assertFalse(sampler.needs_followup())
+
+            clock[0] = 114.0
+            (device / "power/runtime_status").write_text("active\n")
+            (card_dir / "gt/gt0/rc6_residency_ms").write_text("7300\n")
+            woke = sampler.sample_all()
+            self.assertIsNone(woke[0]["util"])
+            self.assertEqual(woke[0]["mhz"], 2000.0)
+            self.assertTrue(sampler.needs_followup())
+
+            clock[0] = 114.25
+            (card_dir / "gt/gt0/rc6_residency_ms").write_text("7450\n")
+            followup = sampler.sample_all()
+            self.assertAlmostEqual(followup[0]["util"], 40.0)
+            self.assertFalse(sampler.needs_followup())
+
+            clock[0] = 116.0
+            (card_dir / "gt/gt0/rc6_residency_ms").write_text("999999\n")
+            held = sampler.sample_all()
+            self.assertAlmostEqual(held[0]["util"], 40.0)
+
+    def test_gpu_sample_runs_inside_the_shared_sensor_window(self):
+        card_dir, device, sampler = self.fake_intel("i915", "auto", "active")
+        hwmon = device / "hwmon/hwmon0"
+        hwmon.mkdir(parents=True)
+        (hwmon / "temp1_input").write_text("45000\n")
+        (card_dir / "gt/gt0").mkdir(parents=True)
+        (card_dir / "gt_cur_freq_mhz").write_text("1100\n")
+        (card_dir / "gt/gt0/rc6_enable").write_text("1\n")
+        (card_dir / "gt/gt0/rc6_residency_ms").write_text("1000\n")
+        sampler.cards[0].hwmon = str(hwmon)
+
+        clock = [100.0]
+        gate = NAMESPACE["RuntimePmGate"]()
+        with patch("time.monotonic", lambda: clock[0]), patch.dict(NAMESPACE, {"RUNTIME_PM": gate}):
+            sampler.prime()
+            clock[0] = 101.0
+            (card_dir / "gt/gt0/rc6_residency_ms").write_text("1525\n")
+            # Sensor read opens the 500 ms window; sampling GPUs immediately shares it.
+            self.assertEqual(gate.read(str(device), str(hwmon / "temp1_input"), clock[0]), "45000")
+            clock[0] = 101.05
+            first = sampler.sample_all()
+            self.assertAlmostEqual(first[0]["util"], 50.0)
+            self.assertEqual(first[0]["mhz"], 1100.0)
+            # Slow work afterwards (> 500 ms) does not starve the already-collected GPU reading.
+            clock[0] = 102.0
+            self.assertFalse(gate.allow(str(device), clock[0]))
+            self.assertAlmostEqual(sampler.sample_all()[0]["util"], 50.0)
 
 
 AMDGPU_FDINFO = """pos:\t0
