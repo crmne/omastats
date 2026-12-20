@@ -1,11 +1,14 @@
-//! amdgpu restarts a card's runtime-suspend timer on every sysfs read that
-//! reaches the hardware (utilisation, temperature, clock, power). Sampled
-//! every second, an awake card that could suspend never would. Reads of such
-//! a card are batched instead: the first read opens a short window that every
-//! sampler shares, then the card is left alone for its autosuspend delay and
-//! callers get the value it last returned, or nothing if it has none.
+//! GPU sysfs reads that reach hardware (utilisation, residency, temperature,
+//! clock, power) restart a card's runtime-suspend timer on `amdgpu`, `i915`,
+//! and `xe`. Sampled every second, an awake card that could suspend never
+//! would. Reads of such a card are batched instead: the first read opens a
+//! short window that every sampler shares, then the card is left alone for its
+//! autosuspend delay and callers get the value it last returned, or nothing if
+//! it has none.
 //!
-//! Reads never wake a suspended card, so one that is asleep is read normally.
+//! On `amdgpu`, reads never wake a suspended card, so one that is asleep is
+//! read normally. On Intel `i915` and `xe`, hardware sysfs reads wake a
+//! suspended card, so suspended cards are never touched.
 
 use crate::util::{parse_f64, parse_i64, read_text};
 use std::collections::HashMap;
@@ -22,19 +25,21 @@ const MARGIN: Duration = Duration::from_secs(1);
 struct Gate {
     /// When each card's current read window opened, by canonical device path.
     opened: HashMap<String, Instant>,
-    /// The last value read from each gated attribute, by canonical path.
-    held: HashMap<String, Option<String>>,
+    /// The last value read from each gated attribute, grouped by canonical
+    /// device path so a device's cache can be cleared when it suspends.
+    held: HashMap<String, HashMap<String, Option<String>>>,
 }
 
 static GATE: LazyLock<Mutex<Gate>> = LazyLock::new(Mutex::default);
 
+fn driver_name(device: &str) -> Option<String> {
+    let driver = std::fs::read_link(format!("{device}/driver")).ok()?;
+    Some(driver.file_name()?.to_string_lossy().to_string())
+}
+
 /// How long an amdgpu card must go unread to runtime-suspend, when it is
 /// awake and the kernel is allowed to suspend it.
-fn awake_delay(device: &str) -> Option<Duration> {
-    let driver = std::fs::read_link(format!("{device}/driver")).ok()?;
-    if driver.file_name()? != "amdgpu" {
-        return None;
-    }
+fn amdgpu_awake_delay(device: &str) -> Option<Duration> {
     if read_text(format!("{device}/power/control"))? != "auto"
         || read_text(format!("{device}/power/runtime_status"))? != "active"
     {
@@ -67,12 +72,13 @@ pub fn runtime(device: &str) -> Runtime {
     }
     match read_text(format!("{device}/power/runtime_status")).as_deref() {
         Some("suspended") | Some("suspending") => Runtime::Suspended,
-        Some(_) => Runtime::Awake(
-            read_text(format!("{device}/power/autosuspend_delay_ms"))
-                .and_then(|ms| ms.parse::<u64>().ok())
-                .map(Duration::from_millis)
-                .unwrap_or(DEFAULT_DELAY),
-        ),
+        Some(_) => match read_text(format!("{device}/power/autosuspend_delay_ms"))
+            .and_then(|ms| ms.parse::<i64>().ok())
+        {
+            Some(ms) if ms < 0 => Runtime::AlwaysOn,
+            Some(ms) => Runtime::Awake(Duration::from_millis(ms as u64)),
+            None => Runtime::Awake(DEFAULT_DELAY),
+        },
         None => Runtime::AlwaysOn,
     }
 }
@@ -87,16 +93,50 @@ pub fn decide(opened: Option<Instant>, delay: Duration, now: Instant) -> (bool, 
     }
 }
 
+/// Clear a device's open window and cached readings (called when a card that
+/// wakes on reads enters runtime suspend).
+pub fn reset(device: &str) {
+    let key = canonical(device);
+    let mut gate = GATE.lock().unwrap_or_else(|e| e.into_inner());
+    gate.opened.remove(&key);
+    gate.held.remove(&key);
+}
+
+/// Whether an awake device that suspends after `delay` may be read at `now`,
+/// sharing the read window with `pm::read`. The caller has already read the
+/// device's runtime state, so this does not read it again.
+pub fn allow_awake(device: &str, delay: Duration, now: Instant) -> bool {
+    let key = canonical(device);
+    let mut gate = GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let (allowed, reopen) = decide(gate.opened.get(&key).copied(), delay, now);
+    if reopen {
+        gate.opened.insert(key, now);
+    }
+    allowed
+}
+
 /// Read `path`, an attribute of the PCI `device`, unless that would keep the
 /// card awake; then return the value it last read, or `None` if it has none.
+/// Suspended `i915`/`xe` cards are never touched.
 pub fn read(device: &str, path: &str) -> Option<String> {
     read_at(device, path, Instant::now())
 }
 
 fn read_at(device: &str, path: &str, now: Instant) -> Option<String> {
-    let delay = match awake_delay(device) {
-        Some(delay) => delay,
-        None => return read_text(path),
+    let delay = match driver_name(device).as_deref() {
+        Some("amdgpu") => match amdgpu_awake_delay(device) {
+            Some(delay) => delay,
+            None => return read_text(path),
+        },
+        Some("i915" | "xe") => match runtime(device) {
+            Runtime::AlwaysOn => return read_text(path),
+            Runtime::Suspended => {
+                reset(device);
+                return None;
+            }
+            Runtime::Awake(delay) => delay,
+        },
+        _ => return read_text(path),
     };
     let key = canonical(device);
     let attr = canonical(path);
@@ -105,13 +145,18 @@ fn read_at(device: &str, path: &str, now: Instant) -> Option<String> {
     if !allowed {
         // Any read now would restart the timer, even of an attribute that
         // has never been read, so the cooldown touches nothing.
-        return gate.held.get(&attr).cloned().flatten();
+        return gate
+            .held
+            .get(&key)
+            .and_then(|attrs| attrs.get(&attr))
+            .cloned()
+            .flatten();
     }
     if reopen {
-        gate.opened.insert(key, now);
+        gate.opened.insert(key.clone(), now);
     }
     let value = read_text(path);
-    gate.held.insert(attr, value.clone());
+    gate.held.entry(key).or_default().insert(attr, value.clone());
     value
 }
 
@@ -163,19 +208,23 @@ mod tests {
         assert_eq!(decide(Some(start), DELAY, start + Duration::from_secs(6)), (true, true));
     }
 
-    /// A fake amdgpu PCI device with runtime PM files and one attribute.
-    fn fake_card(name: &str, control: &str, status: &str) -> std::path::PathBuf {
+    /// A fake PCI device for a given driver with runtime PM files and one attribute.
+    fn fake_driver_card(driver: &str, name: &str, control: &str, status: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!("omastats-pm-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let device = root.join("0000:3b:00.0");
         std::fs::create_dir_all(device.join("power")).unwrap();
-        std::fs::create_dir_all(root.join("amdgpu")).unwrap();
-        std::os::unix::fs::symlink(root.join("amdgpu"), device.join("driver")).unwrap();
+        std::fs::create_dir_all(root.join(driver)).unwrap();
+        std::os::unix::fs::symlink(root.join(driver), device.join("driver")).unwrap();
         std::fs::write(device.join("power/control"), format!("{control}\n")).unwrap();
         std::fs::write(device.join("power/runtime_status"), format!("{status}\n")).unwrap();
         std::fs::write(device.join("power/autosuspend_delay_ms"), "5000\n").unwrap();
         std::fs::write(device.join("gpu_busy_percent"), "37\n").unwrap();
         device
+    }
+
+    fn fake_card(name: &str, control: &str, status: &str) -> std::path::PathBuf {
+        fake_driver_card("amdgpu", name, control, status)
     }
 
     fn busy(device: &std::path::Path, now: Instant) -> Option<String> {
@@ -212,6 +261,8 @@ mod tests {
         let device = fake_card("runtime", "auto", "active");
         let dev = device.to_string_lossy();
         assert_eq!(runtime(&dev), Runtime::Awake(Duration::from_secs(5)));
+        std::fs::write(device.join("power/autosuspend_delay_ms"), "-1\n").unwrap();
+        assert_eq!(runtime(&dev), Runtime::AlwaysOn);
         std::fs::write(device.join("power/autosuspend_delay_ms"), "x\n").unwrap();
         assert_eq!(runtime(&dev), Runtime::Awake(DEFAULT_DELAY));
         std::fs::write(device.join("power/runtime_status"), "suspended\n").unwrap();
@@ -229,6 +280,42 @@ mod tests {
             assert_eq!(busy(&device, start).as_deref(), Some("37"));
             std::fs::write(device.join("gpu_busy_percent"), "80\n").unwrap();
             assert_eq!(busy(&device, start + Duration::from_secs(1)).as_deref(), Some("80"));
+            let _ = std::fs::remove_dir_all(device.parent().unwrap());
+        }
+    }
+
+    /// What `GpuSampler` does each tick: read the state once, then gate.
+    fn allow_at(device: &str, now: Instant) -> bool {
+        match runtime(device) {
+            Runtime::AlwaysOn => true,
+            Runtime::Suspended => {
+                reset(device);
+                false
+            }
+            Runtime::Awake(delay) => allow_awake(device, delay, now),
+        }
+    }
+
+    #[test]
+    fn intel_cards_are_not_touched_while_suspended_and_share_the_awake_window() {
+        for driver in ["i915", "xe"] {
+            let device = fake_driver_card(driver, &format!("intel-{driver}"), "auto", "active");
+            let dev = device.to_string_lossy();
+            let start = Instant::now();
+            // Opening via allow_awake shares the 500 ms window with read_at.
+            assert!(allow_at(&dev, start));
+            assert_eq!(busy(&device, start + Duration::from_millis(100)).as_deref(), Some("37"));
+            std::fs::write(device.join("gpu_busy_percent"), "80\n").unwrap();
+            assert!(!allow_at(&dev, start + Duration::from_secs(1)));
+            assert_eq!(busy(&device, start + Duration::from_secs(1)).as_deref(), Some("37"));
+            // Once suspended, neither the gate nor read_at touches the card, and cached data clears.
+            std::fs::write(device.join("power/runtime_status"), "suspended\n").unwrap();
+            assert!(!allow_at(&dev, start + Duration::from_secs(2)));
+            assert_eq!(busy(&device, start + Duration::from_secs(2)), None);
+            // Waking up opens a fresh window immediately instead of waiting out the old cooldown.
+            std::fs::write(device.join("power/runtime_status"), "active\n").unwrap();
+            assert!(allow_at(&dev, start + Duration::from_secs(3)));
+            assert_eq!(busy(&device, start + Duration::from_secs(3)).as_deref(), Some("80"));
             let _ = std::fs::remove_dir_all(device.parent().unwrap());
         }
     }
