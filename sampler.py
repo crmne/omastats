@@ -636,14 +636,17 @@ class PowerSampler:
 
 
 class RuntimePmGate:
-    """amdgpu restarts a card's runtime-suspend timer on every sysfs read that
-    reaches the hardware (utilisation, temperature, clock, power). Sampled
-    every second, an awake card that could suspend never would. Reads of such
-    a card are batched instead: the first read opens a short window that every
-    sampler shares, then the card is left alone for its autosuspend delay and
-    callers get the value it last returned, or nothing if it has none.
+    """GPU sysfs reads that reach hardware (utilisation, residency, temperature,
+    clock, power) restart a card's runtime-suspend timer on `amdgpu`, `i915`,
+    and `xe`. Sampled every second, an awake card that could suspend never
+    would. Reads of such a card are batched instead: the first read opens a
+    short window that every sampler shares, then the card is left alone for its
+    autosuspend delay and callers get the value it last returned, or nothing if
+    it has none.
 
-    Reads never wake a suspended card, so one that is asleep is read normally.
+    On `amdgpu`, reads never wake a suspended card, so one that is asleep is
+    read normally. On Intel `i915` and `xe`, hardware sysfs reads wake a
+    suspended card, so suspended cards are never touched.
     """
 
     # Long enough for one sampling pass to read everything it wants.
@@ -653,29 +656,75 @@ class RuntimePmGate:
 
     def __init__(self) -> None:
         self.opened: dict[str, float] = {}
-        # The last value read from each gated attribute, by canonical path.
-        self.held: dict[str, str] = {}
+        # The last value read from each gated attribute, grouped by canonical
+        # device path so a device's cache can be cleared when it suspends.
+        self.held: dict[str, dict[str, str]] = {}
 
     @staticmethod
-    def _awake_delay(device: str) -> float | None:
-        """Seconds an awake amdgpu card must go unread to runtime-suspend."""
+    def _driver_name(device: str) -> str | None:
         try:
-            driver = os.path.basename(os.readlink(f"{device}/driver"))
+            return os.path.basename(os.readlink(f"{device}/driver"))
         except OSError:
             return None
-        if (driver != "amdgpu"
-                or read_text(f"{device}/power/control") != "auto"
+
+    @staticmethod
+    def _amdgpu_awake_delay(device: str) -> float | None:
+        """Seconds an awake amdgpu card must go unread to runtime-suspend."""
+        if (read_text(f"{device}/power/control") != "auto"
                 or read_text(f"{device}/power/runtime_status") != "active"):
             return None
         ms = read_int(f"{device}/power/autosuspend_delay_ms")
         return ms / 1000 if ms is not None and ms >= 0 else None
 
+    def reset(self, device: str) -> None:
+        """Clear a device's open window and cached readings."""
+        key = os.path.realpath(device)
+        self.opened.pop(key, None)
+        self.held.pop(key, None)
+
+    def allow(self, device: str, now: float | None = None) -> bool:
+        """Whether a device's read window is open right now, sharing the gate
+        with `read`. Always returns False for a suspended device."""
+        state = runtime_state(device)
+        if state == "on":
+            return True
+        if state == "suspended":
+            self.reset(device)
+            return False
+        return self.allow_awake(device, state, now)
+
+    def allow_awake(self, device: str, delay: float, now: float | None = None) -> bool:
+        """Whether an awake device that suspends after `delay` seconds may be
+        read right now, sharing the gate with `read`. The caller has already
+        read the device's runtime state, so this does not read it again."""
+        now = time.monotonic() if now is None else now
+        key = os.path.realpath(device)
+        opened = self.opened.get(key)
+        age = None if opened is None else now - opened
+        if age is not None and self.READ_WINDOW <= age < delay + self.MARGIN:
+            return False
+        if age is None or age >= delay + self.MARGIN:
+            self.opened[key] = now
+        return True
+
     def read(self, device: str, path: str, now: float | None = None) -> str:
         """Read `path`, an attribute of the PCI `device`, unless that would
         keep the card awake; then return the value it last read, or "" if it
-        has none."""
-        delay = self._awake_delay(device)
-        if delay is None:
+        has none. Suspended `i915`/`xe` cards are never touched."""
+        driver = self._driver_name(device)
+        if driver == "amdgpu":
+            delay = self._amdgpu_awake_delay(device)
+            if delay is None:
+                return read_text(path)
+        elif driver in ("i915", "xe"):
+            state = runtime_state(device)
+            if state == "on":
+                return read_text(path)
+            if state == "suspended":
+                self.reset(device)
+                return ""
+            delay = state
+        else:
             return read_text(path)
         now = time.monotonic() if now is None else now
         key = os.path.realpath(device)
@@ -687,11 +736,11 @@ class RuntimePmGate:
         if age is not None and self.READ_WINDOW <= age < delay + self.MARGIN:
             # Any read now would restart the timer, even of an attribute that
             # has never been read, so the cooldown touches nothing.
-            return self.held.get(attr, "")
+            return self.held.get(key, {}).get(attr, "")
         if age is None or age >= delay + self.MARGIN:
             self.opened[key] = now
         value = read_text(path)
-        self.held[attr] = value
+        self.held.setdefault(key, {})[attr] = value
         return value
 
     def read_hwmon(self, path: str) -> str:
@@ -719,7 +768,9 @@ def runtime_state(device: str) -> float | str:
     if not status:
         return "on"
     ms = read_int(f"{device}/power/autosuspend_delay_ms")
-    return ms / 1000 if ms is not None and ms >= 0 else DEFAULT_SUSPEND_DELAY
+    if ms is None:
+        return DEFAULT_SUSPEND_DELAY
+    return "on" if ms < 0 else ms / 1000
 
 
 def nvidia_access(states: list, opened: float | None, now: float) -> tuple[str, bool]:
@@ -812,6 +863,41 @@ def parse_pmon(out: str, slots: dict[str, str]) -> list[dict]:
     return rows
 
 
+def intel_busy(old: tuple[float, int] | None, now: float, idle: int) -> float | None:
+    """Render GT idle residency is cumulative; a reset or first sample has no rate."""
+    if not old:
+        return None
+    then, prev = old
+    elapsed = (now - then) * 1000
+    if elapsed <= 0 or idle < prev:
+        return None
+    return min(100.0, max(0.0, 100.0 * (1.0 - (idle - prev) / elapsed)))
+
+
+def intel_idle_ms(entry: GpuCard) -> int | None:
+    """Cumulative GT0 idle residency in ms for Intel `xe` and `i915`.
+    Stops if `rc6_enable` explicitly reports 0 and sums any `rc6p`/`rc6pp`
+    deep-idle residency counters in the selected `i915` directory."""
+    xe = read_int(f"{entry.device}/tile0/gt0/gtidle/idle_residency_ms")
+    if xe is not None and xe >= 0:
+        return xe
+    card_dir = os.path.dirname(entry.device)
+    for directory in (f"{card_dir}/gt/gt0", f"{card_dir}/power"):
+        if read_int(f"{directory}/rc6_enable") == 0:
+            return None
+        base = read_int(f"{directory}/rc6_residency_ms")
+        if base is not None and base >= 0:
+            deep = read_int(f"{directory}/rc6p_residency_ms")
+            deepest = read_int(f"{directory}/rc6pp_residency_ms")
+            total = base
+            if deep is not None and deep >= 0:
+                total += deep
+            if deepest is not None and deepest >= 0:
+                total += deepest
+            return total
+    return None
+
+
 def order_cards(cards: list[GpuCard]) -> list[GpuCard]:
     """Boot display first, then stable PCI order without guessing GPU type."""
     return sorted(cards, key=lambda card: (not card.boot_vga, card.slot))
@@ -840,11 +926,26 @@ class GpuSampler:
         self.querying = False
         # NVIDIA cards found asleep this tick, by PCI address.
         self.asleep: set[str] = set()
-        self.xe_idle: dict[str, tuple[float, int]] = {}
+        # Last fresh GT0 idle residency sample per Intel card.
+        self.intel_idle: dict[str, tuple[float, int]] = {}
+        # Last full reading per awake suspendable Intel card, reused during cooldown.
+        self.intel_cached: dict[str, dict] = {}
         self._detect()
         # Start NVIDIA readings now, so the first sample already has them.
         if self._nvidia_gate() == "query":
             self._query_nvidia()
+
+    def prime(self, now: float | None = None) -> None:
+        """Record an initial GT0 idle residency baseline for always-on or
+        already awake Intel cards so the first emitted sample already carries
+        a rate. Suspended cards are never touched."""
+        now = time.monotonic() if now is None else now
+        for entry in self.cards:
+            if entry.kind != "intel" or runtime_state(entry.device) == "suspended":
+                continue
+            idle = intel_idle_ms(entry)
+            if idle is not None:
+                self.intel_idle[entry.slot] = (now, idle)
 
     def _detect(self) -> None:
         drm = "/sys/class/drm"
@@ -1037,8 +1138,9 @@ class GpuSampler:
             }
             snapshot["id"] = entry.slot
             return snapshot
-        # AMD reports utilisation and VRAM through sysfs; i915/xe report
-        # neither, so an Intel card carries only its clock and temperature.
+        # AMD reports utilisation and VRAM through sysfs; Intel's `xe` and
+        # `i915` lack `gpu_busy_percent`, so `sample_all` derives their render
+        # activity from GT0 idle residency deltas.
         card_dir = os.path.dirname(entry.device)
         freq = self._hwmon_value(entry.hwmon, "freq", ("sclk",))
         if freq:
@@ -1069,28 +1171,71 @@ class GpuSampler:
             "fan": None,
         }
 
-    def sample_all(self) -> list[dict]:
-        if self._nvidia_gate() == "query":
+    def sample_all(self, now: float | None = None) -> list[dict]:
+        now = time.monotonic() if now is None else now
+        if self._nvidia_gate(now) == "query":
             self._query_nvidia()
         results = []
         for entry in self.cards:
+            if entry.kind != "intel":
+                results.append(self._sample_card(entry))
+                continue
+            # Read the runtime state once, so the suspend check and the read
+            # window agree even if the card changes state mid-tick.
+            state = runtime_state(entry.device)
+            if state == "suspended":
+                RUNTIME_PM.reset(entry.device)
+                self.intel_idle.pop(entry.slot, None)
+                self.intel_cached.pop(entry.slot, None)
+                results.append({
+                    "id": entry.slot,
+                    "name": entry.name or "Intel",
+                    "vendor": "intel",
+                    "integrated": entry.integrated,
+                    "asleep": True,
+                    "util": None,
+                })
+                continue
+            if state != "on" and not RUNTIME_PM.allow_awake(entry.device, state, now):
+                cached = self.intel_cached.get(entry.slot)
+                results.append(dict(cached) if cached else {
+                    "id": entry.slot,
+                    "name": entry.name or "Intel",
+                    "vendor": "intel",
+                    "integrated": entry.integrated,
+                    "util": None,
+                    "memUsed": None,
+                    "memTotal": None,
+                    "temp": None,
+                    "power": None,
+                    "powerLimit": None,
+                    "mhz": None,
+                    "memMhz": None,
+                    "maxMhz": None,
+                    "fan": None,
+                })
+                continue
             sample = self._sample_card(entry)
-            old = self.xe_idle.pop(entry.slot, None)
-            if entry.kind == "intel" and runtime_state(entry.device) == "on":
-                gt = f"{entry.device}/tile0/gt0"
-                if sample["util"] is None:
-                    idle = read_int(f"{gt}/gtidle/idle_residency_ms")
-                    if idle is not None and idle >= 0:
-                        now = time.monotonic()
-                        self.xe_idle[entry.slot] = (now, idle)
-                        if old and now > old[0] and idle >= old[1]:
-                            sample["util"] = max(0, 100 * (1 - (idle - old[1]) / ((now - old[0]) * 1000)))
+            gt = f"{entry.device}/tile0/gt0"
+            # A card that just woke has no baseline, so its load stays blank
+            # until the next read window rather than showing a rate taken
+            # over a fraction of a second of resume work.
+            if sample["util"] is None:
+                old = self.intel_idle.pop(entry.slot, None)
+                idle = intel_idle_ms(entry)
+                if idle is not None:
+                    sample["util"] = intel_busy(old, now, idle)
+                    self.intel_idle[entry.slot] = (now, idle)
+            if sample["mhz"] is None:
+                sample["mhz"] = read_float(f"{gt}/freq0/act_freq")
                 if sample["mhz"] is None:
-                    sample["mhz"] = read_float(f"{gt}/freq0/act_freq")
-                    if sample["mhz"] is None:
-                        sample["mhz"] = read_float(f"{gt}/freq0/cur_freq")
-                if sample["maxMhz"] is None:
-                    sample["maxMhz"] = read_float(f"{gt}/freq0/max_freq")
+                    sample["mhz"] = read_float(f"{gt}/freq0/cur_freq")
+            if sample["maxMhz"] is None:
+                sample["maxMhz"] = read_float(f"{gt}/freq0/max_freq")
+            if state != "on":
+                self.intel_cached[entry.slot] = dict(sample)
+            else:
+                self.intel_cached.pop(entry.slot, None)
             results.append(sample)
         return results
 
@@ -2781,6 +2926,7 @@ def main() -> int:
     seq = 0
     # Prime the delta-based samplers so the first emitted line already has rates.
     cpu.sample()
+    gpu.prime()
     disks.sample(1.0, time.time())
     net.sample(1.0, time.time(), controller.detail > 0)
     if controller.detail:
@@ -2833,7 +2979,9 @@ def main() -> int:
 
         payload: dict = {"seq": seq, "t": now, "elapsed": round(elapsed, 3), "interval": current_interval, "errors": []}
         # A freshly opened panel or page reads at once rather than waiting for
-        # the next once-a-second pass.
+        # the next once-a-second pass. Sample sensors and GPUs together before
+        # slow battery, process, or network work so both share the 500 ms
+        # runtime-PM read window.
         slow_due = cold_procs or cold_network or cold_gpu or last_slow is None or now_mono - last_slow >= 0.95
         if slow_due:
             try:
@@ -2841,6 +2989,12 @@ def main() -> int:
             except Exception as error:  # noqa: BLE001 - keep streaming on any sampler failure
                 sensors_cache = None
                 payload["errors"].append(f"sensors: {error}")
+        try:
+            payload["gpus"] = gpu.sample_all()
+        except Exception as error:  # noqa: BLE001
+            payload["gpus"] = None
+            payload["errors"].append(f"gpus: {error}")
+        if slow_due:
             try:
                 battery_cache = sample_battery()
             except Exception as error:  # noqa: BLE001
@@ -2882,7 +3036,6 @@ def main() -> int:
             last_slow = now_mono
         for key, fn in (
             ("cpu", cpu.sample),
-            ("gpus", gpu.sample_all),
             ("power", power.sample),
             ("mem", sample_memory),
             ("disks", lambda: disks.sample(elapsed, now)),

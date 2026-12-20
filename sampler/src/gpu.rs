@@ -1,8 +1,8 @@
 use crate::cpu;
 use crate::pm;
 use crate::util::{
-    bounded_text, kill_process_group, list_dir, opt_f64, read_bounded_line, read_f64, read_text,
-    run, system_command, which, EXTERNAL_TEXT_LIMIT, STREAM_LINE_LIMIT,
+    bounded_text, kill_process_group, list_dir, opt_f64, read_bounded_line, read_f64, read_i64,
+    read_text, run, system_command, which, EXTERNAL_TEXT_LIMIT, STREAM_LINE_LIMIT,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -54,6 +54,21 @@ struct GpuCard {
 }
 
 impl GpuCard {
+    fn parent_dir(&self) -> String {
+        std::path::Path::new(&self.device)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default()
+    }
+
+    fn display_name(&self) -> &str {
+        if self.name.is_empty() {
+            self.kind.fallback_name()
+        } else {
+            self.name.as_str()
+        }
+    }
+
     fn new(kind: Kind, device: String) -> Self {
         let slot = match std::fs::canonicalize(&device) {
             Ok(p) => p
@@ -220,11 +235,70 @@ fn nvidia_access(states: &[pm::Runtime], opened: Option<Instant>, now: Instant) 
     }
 }
 
-// Render GT residency is cumulative. A reset or a first sample has no rate.
-fn xe_busy(old: Option<(Instant, i64)>, now: Instant, idle: i64) -> Option<f64> {
+// Render GT idle residency is cumulative. A reset or a first sample has no rate.
+fn intel_busy(old: Option<(Instant, i64)>, now: Instant, idle: i64) -> Option<f64> {
     let (then, prev) = old?;
     let elapsed = now.duration_since(then).as_secs_f64() * 1000.0;
-    (elapsed > 0.0 && idle >= prev).then(|| (100.0 * (1.0 - (idle - prev) as f64 / elapsed)).clamp(0.0, 100.0))
+    (elapsed > 0.0 && idle >= prev)
+        .then(|| (100.0 * (1.0 - (idle - prev) as f64 / elapsed)).clamp(0.0, 100.0))
+}
+
+/// Cumulative GT0 idle residency in milliseconds for Intel `xe` and `i915`.
+/// Stops searching if `rc6_enable` explicitly reports `0`, because a frozen
+/// counter would otherwise read as 100% load. Sums optional `rc6p`/`rc6pp`
+/// deep-idle counters in the selected `i915` directory so deeper RC6 states
+/// count as idle rather than busy.
+fn intel_idle_ms(card: &GpuCard) -> Option<i64> {
+    let xe_path = format!("{}/tile0/gt0/gtidle/idle_residency_ms", card.device);
+    if let Some(idle) = read_i64(xe_path).filter(|v| *v >= 0) {
+        return Some(idle);
+    }
+    let parent = card.parent_dir();
+    for dir in [format!("{parent}/gt/gt0"), format!("{parent}/power")] {
+        if read_i64(format!("{dir}/rc6_enable")) == Some(0) {
+            return None;
+        }
+        if let Some(base) = read_i64(format!("{dir}/rc6_residency_ms")).filter(|v| *v >= 0) {
+            let deep = read_i64(format!("{dir}/rc6p_residency_ms"))
+                .filter(|v| *v >= 0)
+                .unwrap_or(0);
+            let deepest = read_i64(format!("{dir}/rc6pp_residency_ms"))
+                .filter(|v| *v >= 0)
+                .unwrap_or(0);
+            return Some(base.saturating_add(deep).saturating_add(deepest));
+        }
+    }
+    None
+}
+
+fn asleep_intel_snapshot(card: &GpuCard) -> Value {
+    json!({
+        "id": card.slot,
+        "name": card.display_name(),
+        "vendor": card.kind.vendor(),
+        "integrated": card.integrated,
+        "asleep": true,
+        "util": Value::Null,
+    })
+}
+
+fn empty_intel_snapshot(card: &GpuCard) -> Value {
+    json!({
+        "id": card.slot,
+        "name": card.display_name(),
+        "vendor": card.kind.vendor(),
+        "integrated": card.integrated,
+        "util": Value::Null,
+        "memUsed": Value::Null,
+        "memTotal": Value::Null,
+        "temp": Value::Null,
+        "power": Value::Null,
+        "powerLimit": Value::Null,
+        "mhz": Value::Null,
+        "memMhz": Value::Null,
+        "maxMhz": Value::Null,
+        "fan": Value::Null,
+    })
 }
 
 pub struct GpuSampler {
@@ -240,7 +314,10 @@ pub struct GpuSampler {
     querying: Arc<AtomicBool>,
     /// NVIDIA cards found asleep this tick, by PCI address.
     asleep: Vec<String>,
-    xe_idle: HashMap<String, (Instant, i64)>,
+    /// Last fresh GT0 idle residency sample per Intel card.
+    intel_idle: HashMap<String, (Instant, i64)>,
+    /// Last full reading per awake suspendable Intel card, reused during cooldown.
+    intel_cached: HashMap<String, Value>,
 }
 
 impl GpuSampler {
@@ -252,7 +329,8 @@ impl GpuSampler {
             nvidia_slots: None,
             opened: None,
             querying: Arc::new(AtomicBool::new(false)),
-            xe_idle: HashMap::new(),
+            intel_idle: HashMap::new(),
+            intel_cached: HashMap::new(),
             asleep: Vec::new(),
         };
         sampler.detect();
@@ -261,6 +339,24 @@ impl GpuSampler {
             sampler.query_nvidia();
         }
         sampler
+    }
+
+    /// Record an initial GT0 idle residency baseline for always-on or already
+    /// awake Intel cards so the first emitted sample already carries a rate.
+    /// Suspended cards are never touched.
+    pub fn prime(&mut self) {
+        self.prime_at(Instant::now());
+    }
+
+    fn prime_at(&mut self, now: Instant) {
+        for card in &self.cards {
+            if card.kind != Kind::Intel || pm::runtime(&card.device) == pm::Runtime::Suspended {
+                continue;
+            }
+            if let Some(idle) = intel_idle_ms(card) {
+                self.intel_idle.insert(card.slot.clone(), (now, idle));
+            }
+        }
     }
 
     fn detect(&mut self) {
@@ -518,13 +614,11 @@ impl GpuSampler {
             snapshot["id"] = Value::String(card.slot.clone());
             return snapshot;
         }
-        // AMD reports utilisation and VRAM through sysfs; i915/xe report
-        // neither, so an Intel card carries only its clock and temperature.
+        // AMD reports utilisation and VRAM through sysfs; Intel's `xe` and
+        // `i915` lack `gpu_busy_percent`, so `sample_all` derives their render
+        // activity from GT0 idle residency deltas.
         let device = &card.device;
-        let parent = std::path::Path::new(device)
-            .parent()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default();
+        let parent = card.parent_dir();
         let temp = Self::hwmon_value(card.hwmon.as_ref(), "temp", &["edge", "junction"])
             .map(|t| t / 1000.0);
         // An APU's PPT is the whole package's power, shown as CPU power.
@@ -602,31 +696,67 @@ impl GpuSampler {
 
     /// Every detected GPU, boot display first.
     pub fn sample_all(&mut self) -> Vec<Value> {
-        if self.nvidia_gate(Instant::now()) == NvidiaAccess::Query {
+        self.sample_all_at(Instant::now())
+    }
+
+    fn sample_all_at(&mut self, now: Instant) -> Vec<Value> {
+        if self.nvidia_gate(now) == NvidiaAccess::Query {
             self.query_nvidia();
         }
         let mut results = Vec::new();
-        for card in &self.cards {
-            let mut sample = self.sample_card(card);
-            if card.kind == Kind::Intel && pm::runtime(&card.device) == pm::Runtime::AlwaysOn {
-                let gt = format!("{}/tile0/gt0", card.device);
-                if sample["util"].is_null() {
-                    let old = self.xe_idle.remove(&card.slot);
-                    if let Some(idle) = crate::util::read_i64(format!("{gt}/gtidle/idle_residency_ms")).filter(|v| *v >= 0) {
-                        let now = Instant::now();
-                        sample["util"] = opt_f64(xe_busy(old, now, idle));
-                        self.xe_idle.insert(card.slot.clone(), (now, idle));
-                    }
+        for index in 0..self.cards.len() {
+            if self.cards[index].kind != Kind::Intel {
+                results.push(self.sample_card(&self.cards[index]));
+                continue;
+            }
+            let slot = self.cards[index].slot.clone();
+            let device = self.cards[index].device.clone();
+            // Read the runtime state once, so the suspend check and the read
+            // window agree even if the card changes state mid-tick.
+            let state = pm::runtime(&device);
+            if state == pm::Runtime::Suspended {
+                pm::reset(&device);
+                self.intel_idle.remove(&slot);
+                self.intel_cached.remove(&slot);
+                results.push(asleep_intel_snapshot(&self.cards[index]));
+                continue;
+            }
+            if let pm::Runtime::Awake(delay) = state {
+                if !pm::allow_awake(&device, delay, now) {
+                    let held = self
+                        .intel_cached
+                        .get(&slot)
+                        .cloned()
+                        .unwrap_or_else(|| empty_intel_snapshot(&self.cards[index]));
+                    results.push(held);
+                    continue;
                 }
-                if sample["mhz"].is_null() {
-                    sample["mhz"] = opt_f64(read_f64(format!("{gt}/freq0/act_freq"))
-                        .or_else(|| read_f64(format!("{gt}/freq0/cur_freq"))));
+            }
+            let mut sample = self.sample_card(&self.cards[index]);
+            let gt = format!("{device}/tile0/gt0");
+            // A card that just woke has no baseline, so its load stays blank
+            // until the next read window rather than showing a rate taken
+            // over a fraction of a second of resume work.
+            if sample["util"].is_null() {
+                let old = self.intel_idle.remove(&slot);
+                if let Some(idle) = intel_idle_ms(&self.cards[index]) {
+                    sample["util"] = opt_f64(intel_busy(old, now, idle));
+                    self.intel_idle.insert(slot.clone(), (now, idle));
                 }
-                if sample["maxMhz"].is_null() {
-                    sample["maxMhz"] = opt_f64(read_f64(format!("{gt}/freq0/max_freq")));
-                }
+            }
+            if sample["mhz"].is_null() {
+                sample["mhz"] = opt_f64(
+                    read_f64(format!("{gt}/freq0/act_freq"))
+                        .or_else(|| read_f64(format!("{gt}/freq0/cur_freq"))),
+                );
+            }
+            if sample["maxMhz"].is_null() {
+                sample["maxMhz"] = opt_f64(read_f64(format!("{gt}/freq0/max_freq")));
+            }
+            if matches!(state, pm::Runtime::Awake(_)) {
+                self.intel_cached.insert(slot, sample.clone());
             } else {
-                self.xe_idle.remove(&card.slot);
+                self.intel_cached.remove(&slot);
             }
             results.push(sample);
         }
@@ -647,10 +777,10 @@ mod tests {
     fn xe_render_residency() {
         let then = Instant::now();
         let now = then + Duration::from_secs(2);
-        assert_eq!(xe_busy(None, now, 0), None);
-        assert_eq!(xe_busy(Some((then, 200)), now, 100), None);
-        assert_eq!(xe_busy(Some((then, 200)), now, 1700), Some(25.0));
-        assert_eq!(xe_busy(Some((then, 200)), now, 2201), Some(0.0));
+        assert_eq!(intel_busy(None, now, 0), None);
+        assert_eq!(intel_busy(Some((then, 200)), now, 100), None);
+        assert_eq!(intel_busy(Some((then, 200)), now, 1700), Some(25.0));
+        assert_eq!(intel_busy(Some((then, 200)), now, 2201), Some(0.0));
     }
 
     use super::*;
@@ -740,7 +870,8 @@ mod tests {
             nvidia_slots: None,
             opened: None,
             querying: Arc::new(AtomicBool::new(false)),
-            xe_idle: HashMap::new(),
+            intel_idle: HashMap::new(),
+            intel_cached: HashMap::new(),
             asleep: Vec::new(),
         };
         // sample_card, not sample_all, so the test never starts nvidia-smi.
@@ -763,7 +894,8 @@ mod tests {
             nvidia_slots: None,
             opened: None,
             querying: Arc::new(AtomicBool::new(false)),
-            xe_idle: HashMap::new(),
+            intel_idle: HashMap::new(),
+            intel_cached: HashMap::new(),
             asleep: vec!["0000:01:00.0".to_string()],
         };
         let reading = sampler.sample_card(&sampler.cards[0]);
@@ -861,5 +993,142 @@ mod tests {
         let hwmon = dir.to_string_lossy().to_string();
         assert_eq!(GpuSampler::hwmon_power_limit(Some(&hwmon)), Some(355.0));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn fake_intel_sampler(name: &str, driver: &str, control: &str, status: &str) -> (std::path::PathBuf, GpuSampler) {
+        let root = std::env::temp_dir().join(format!("omastats-intel-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let card_dir = root.join("card1");
+        let device = card_dir.join("device");
+        std::fs::create_dir_all(device.join("power")).unwrap();
+        std::fs::create_dir_all(root.join(driver)).unwrap();
+        std::os::unix::fs::symlink(root.join(driver), device.join("driver")).unwrap();
+        std::fs::write(device.join("power/control"), format!("{control}\n")).unwrap();
+        std::fs::write(device.join("power/runtime_status"), format!("{status}\n")).unwrap();
+        std::fs::write(device.join("power/autosuspend_delay_ms"), "10000\n").unwrap();
+        let entry = GpuCard {
+            kind: Kind::Intel,
+            device: device.to_string_lossy().to_string(),
+            slot: "0000:00:02.0".to_string(),
+            name: "Intel Arc Graphics".to_string(),
+            hwmon: None,
+            boot_vga: true,
+            integrated: true,
+        };
+        let sampler = GpuSampler {
+            cards: vec![entry],
+            latest: Arc::new(Mutex::new(HashMap::new())),
+            child: None,
+            nvidia_slots: None,
+            opened: None,
+            querying: Arc::new(AtomicBool::new(false)),
+            intel_idle: HashMap::new(),
+            intel_cached: HashMap::new(),
+            asleep: Vec::new(),
+        };
+        (root, sampler)
+    }
+
+    #[test]
+    fn i915_rc6_residency_estimates_load_and_respects_rc6_enable() {
+        let (root, mut sampler) = fake_intel_sampler("i915-rc6", "i915", "on", "active");
+        let card_dir = root.join("card1");
+        std::fs::create_dir_all(card_dir.join("gt/gt0")).unwrap();
+        std::fs::write(card_dir.join("gt_cur_freq_mhz"), "1200\n").unwrap();
+        std::fs::write(card_dir.join("gt_max_freq_mhz"), "2350\n").unwrap();
+        std::fs::write(card_dir.join("gt/gt0/rc6_enable"), "1\n").unwrap();
+        std::fs::write(card_dir.join("gt/gt0/rc6_residency_ms"), "1000\n").unwrap();
+
+        let start = Instant::now();
+        sampler.prime_at(start);
+        std::fs::write(card_dir.join("gt/gt0/rc6_residency_ms"), "2400\n").unwrap();
+        let readings = sampler.sample_all_at(start + Duration::from_secs(2));
+        assert!((readings[0]["util"].as_f64().unwrap() - 30.0).abs() < 1e-6);
+        assert_eq!(readings[0]["mhz"], 1200.0);
+        assert_eq!(readings[0]["maxMhz"], 2350.0);
+
+        // Disabled GT0 RC6 must stop searching instead of falling back to power/rc6_residency_ms.
+        std::fs::create_dir_all(card_dir.join("power")).unwrap();
+        std::fs::write(card_dir.join("power/rc6_residency_ms"), "5000\n").unwrap();
+        std::fs::write(card_dir.join("gt/gt0/rc6_enable"), "0\n").unwrap();
+        let readings = sampler.sample_all_at(start + Duration::from_secs(4));
+        assert!(readings[0]["util"].is_null());
+
+        // Legacy single-GT i915 sums rc6, rc6p, and rc6pp from cardN/power/.
+        std::fs::remove_dir_all(card_dir.join("gt")).unwrap();
+        std::fs::write(card_dir.join("power/rc6_enable"), "7\n").unwrap();
+        std::fs::write(card_dir.join("power/rc6_residency_ms"), "5000\n").unwrap();
+        std::fs::write(card_dir.join("power/rc6p_residency_ms"), "1000\n").unwrap();
+        std::fs::write(card_dir.join("power/rc6pp_residency_ms"), "500\n").unwrap();
+        let first = sampler.sample_all_at(start + Duration::from_secs(5));
+        assert!(first[0]["util"].is_null());
+        std::fs::write(card_dir.join("power/rc6_residency_ms"), "5500\n").unwrap();
+        std::fs::write(card_dir.join("power/rc6p_residency_ms"), "1500\n").unwrap();
+        std::fs::write(card_dir.join("power/rc6pp_residency_ms"), "1000\n").unwrap();
+        let second = sampler.sample_all_at(start + Duration::from_secs(7));
+        // Total idle rose by 500 + 500 + 500 = 1500 ms over 2000 ms -> 25% busy.
+        assert_eq!(second[0]["util"], 25.0);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn intel_runtime_pm_gates_awake_cards_and_skips_suspended_cards() {
+        let (root, mut sampler) = fake_intel_sampler("i915-pm", "i915", "auto", "active");
+        let card_dir = root.join("card1");
+        let device = card_dir.join("device");
+        std::fs::create_dir_all(card_dir.join("gt/gt0")).unwrap();
+        std::fs::write(card_dir.join("gt_cur_freq_mhz"), "900\n").unwrap();
+        std::fs::write(card_dir.join("gt/gt0/rc6_enable"), "1\n").unwrap();
+        std::fs::write(card_dir.join("gt/gt0/rc6_residency_ms"), "1000\n").unwrap();
+
+        let start = Instant::now();
+        sampler.prime_at(start);
+        // First sample opens the read window and immediately reports a rate.
+        std::fs::write(card_dir.join("gt/gt0/rc6_residency_ms"), "1700\n").unwrap();
+        let first = sampler.sample_all_at(start + Duration::from_secs(1));
+        assert!((first[0]["util"].as_f64().unwrap() - 30.0).abs() < 1e-6);
+        assert_eq!(first[0]["mhz"], 900.0);
+
+        // During the 10 s + 1 s cooldown, sysfs changes are not read and the last reading repeats.
+        std::fs::write(card_dir.join("gt/gt0/rc6_residency_ms"), "999999\n").unwrap();
+        std::fs::write(card_dir.join("gt_cur_freq_mhz"), "2000\n").unwrap();
+        let cooling = sampler.sample_all_at(start + Duration::from_secs(5));
+        assert!((cooling[0]["util"].as_f64().unwrap() - 30.0).abs() < 1e-6);
+        assert_eq!(cooling[0]["mhz"], 900.0);
+
+        // Once the cooldown expires, a fresh window reads updated residency over the whole span.
+        std::fs::write(card_dir.join("gt/gt0/rc6_residency_ms"), "7200\n").unwrap();
+        let refreshed = sampler.sample_all_at(start + Duration::from_secs(12));
+        // Over 11 s (11000 ms), idle rose 5500 ms -> 50% busy.
+        assert_eq!(refreshed[0]["util"], 50.0);
+        assert_eq!(refreshed[0]["mhz"], 2000.0);
+
+        // A suspended Intel card is reported asleep without touching sysfs and drops its baseline.
+        std::fs::write(device.join("power/runtime_status"), "suspended\n").unwrap();
+        let sleeping = sampler.sample_all_at(start + Duration::from_secs(13));
+        assert_eq!(sleeping[0]["asleep"], true);
+        assert_eq!(sleeping[0]["integrated"], true);
+        assert!(sleeping[0]["util"].is_null());
+
+        // Waking up opens a fresh window that records a baseline but no load yet.
+        std::fs::write(device.join("power/runtime_status"), "active\n").unwrap();
+        std::fs::write(card_dir.join("gt/gt0/rc6_residency_ms"), "7300\n").unwrap();
+        let woke = sampler.sample_all_at(start + Duration::from_secs(14));
+        assert!(woke[0]["util"].is_null());
+        assert_eq!(woke[0]["mhz"], 2000.0);
+
+        // The cooldown repeats that blank reading without touching sysfs.
+        std::fs::write(card_dir.join("gt/gt0/rc6_residency_ms"), "999999\n").unwrap();
+        let held = sampler.sample_all_at(start + Duration::from_secs(16));
+        assert!(held[0]["util"].is_null());
+
+        // The next window reports load averaged over the whole cooldown.
+        std::fs::write(card_dir.join("gt/gt0/rc6_residency_ms"), "12800\n").unwrap();
+        let next = sampler.sample_all_at(start + Duration::from_secs(25));
+        // Over 11 s (11000 ms), idle rose 5500 ms -> 50% busy.
+        assert_eq!(next[0]["util"], 50.0);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

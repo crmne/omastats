@@ -176,6 +176,7 @@ fn main() {
     // Prime the delta-based samplers so the first line already carries rates.
     let mut last = Instant::now();
     let _ = cpu.sample();
+    gpu.prime();
     let _ = disks.sample(1.0, util::now_secs());
     let _ = net.sample(1.0, util::now_secs(), detail_flag > 0);
     if detail_flag > 0 {
@@ -248,13 +249,18 @@ fn main() {
         }
 
         // A freshly opened panel or page reads at once rather than waiting
-        // for the next once-a-second pass.
+        // for the next once-a-second pass. Sample sensors and GPUs together
+        // before slow battery, process, or network work so both share the
+        // 500 ms runtime-PM read window.
         let slow_due = cold_procs
             || cold_network
             || cold_gpu
             || last_slow.is_none_or(|t| tick_start.duration_since(t).as_secs_f64() >= 0.95);
         if slow_due {
             sensors_cache = sensors.sample(now);
+        }
+        let mut gpus = gpu.sample_all();
+        if slow_due {
             battery_cache = battery::sample_battery();
             if detail > 0 {
                 let read_at = Instant::now();
@@ -301,7 +307,6 @@ fn main() {
         payload["cpu"] = cpu.sample();
         // "gpu" stays the primary card so older consumers keep working; the
         // full list travels alongside it.
-        let mut gpus = gpu.sample_all();
         if let Some(lists) = &gpu_procs_cache {
             for card in &mut gpus {
                 let id = card["id"].as_str().unwrap_or("").to_string();
