@@ -62,6 +62,8 @@ test("GPU titles stay concise without erasing generic AMD identity", () => {
   assert.equal(model.gpuTitle({ vendor: "amd", name: "Radeon Graphics" }), "AMD Radeon Graphics");
   assert.equal(model.gpuTitle({ vendor: "amd", name: "AMD Radeon RX 7900 XTX" }), "AMD RX 7900 XTX");
   assert.equal(model.gpuTitle({ vendor: "intel", name: "Intel Corporation Arc A770" }), "Intel Arc A770");
+  assert.equal(model.gpuTitle({ vendor: "apple", name: "Apple M1" }), "Apple M1");
+  assert.equal(model.gpuShort({ vendor: "apple" }), "APL");
 });
 
 test("utilization colors follow displayed percentages and preserve missing samples", () => {

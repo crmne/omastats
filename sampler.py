@@ -779,7 +779,7 @@ class GpuCard:
         if kind == "amd":
             self.integrated = bool(self.hwmon) and is_apu_hwmon(self.hwmon)
         else:
-            self.integrated = kind == "intel" and self.slot.startswith("0000:00:")
+            self.integrated = kind == "apple" or (kind == "intel" and self.slot.startswith("0000:00:"))
 
 
 def parse_pmon(out: str, slots: dict[str, str]) -> list[dict]:
@@ -812,6 +812,38 @@ def parse_pmon(out: str, slots: dict[str, str]) -> list[dict]:
     return rows
 
 
+def uevent_driver(uevent: str) -> str:
+    """The driver a sysfs device is bound to, from its uevent."""
+    match = re.search(r"^DRIVER=(.*)$", uevent, re.MULTILINE)
+    return match.group(1) if match else ""
+
+
+def apple_chip(model: str) -> str:
+    """"Apple M1 Pro" from "Apple MacBook Pro (14-inch, M1 Pro, 2021)". The
+    chip's GPU has no name of its own, and is no PCI device lspci could name."""
+    for part in re.split(r"[(),]", model):
+        if re.match(r"[MA][0-9]", part.strip()):
+            return f"Apple {part.strip()}"
+    return ""
+
+
+def keyed_float(text: str, key: str) -> float | None:
+    """One number from a file of "key value" lines, as the Apple driver writes
+    them. A value it does not have reads "unsupported" or "stale"."""
+    for line in text.splitlines():
+        name, _, value = line.partition(" ")
+        if name == key:
+            return parse_float(value)
+    return None
+
+
+def apple_busy(old: tuple[float, float] | None, now: float, busy: float) -> float | None:
+    """Apple's busy time is cumulative. A reset or a first sample has no rate."""
+    if old is None or now <= old[0] or busy < old[1]:
+        return None
+    return min(100.0, 100 * (busy - old[1]) / ((now - old[0]) * 1e9))
+
+
 def order_cards(cards: list[GpuCard]) -> list[GpuCard]:
     """Boot display first, then stable PCI order without guessing GPU type."""
     return sorted(cards, key=lambda card: (not card.boot_vga, card.slot))
@@ -827,6 +859,8 @@ class GpuSampler:
         "power.draw,clocks.gr,clocks.max.gr,fan.speed,power.limit"
     )
     VENDORS = {"0x1002": "amd", "0x10de": "nvidia", "0x8086": "intel"}
+    # The kernel names of the driver for the GPU in Apple silicon.
+    APPLE_DRIVERS = ("aurora", "asahi")
 
     def __init__(self) -> None:
         self.cards: list[GpuCard] = []
@@ -841,6 +875,8 @@ class GpuSampler:
         # NVIDIA cards found asleep this tick, by PCI address.
         self.asleep: set[str] = set()
         self.xe_idle: dict[str, tuple[float, int]] = {}
+        # The Apple GPU's busy time, in nanoseconds, and when it was read.
+        self.apple_busy: tuple[float, float] | None = None
         self._detect()
         # Start NVIDIA readings now, so the first sample already has them.
         if self._nvidia_gate() == "query":
@@ -855,7 +891,11 @@ class GpuSampler:
                 if not re.fullmatch(r"card\d+", card):
                     continue
                 device = f"{drm}/{card}/device"
-                kind = self.VENDORS.get(read_text(f"{device}/vendor").lower())
+                vendor = read_text(f"{device}/vendor").lower()
+                kind = self.VENDORS.get(vendor)
+                # Part of the chip, so there is no PCI vendor to go by.
+                if not vendor and uevent_driver(read_text(f"{device}/uevent")) in self.APPLE_DRIVERS:
+                    kind = "apple"
                 if kind is None:
                     continue
                 entry = GpuCard(kind, device)
@@ -866,7 +906,10 @@ class GpuSampler:
         # Detection survives unavailable telemetry helpers.
         self.cards = order_cards(found)
         for entry in self.cards:
-            entry.name = self._pci_name(entry.slot)
+            if entry.kind == "apple":
+                entry.name = bounded_text(apple_chip(read_text("/proc/device-tree/model").rstrip("\0")))
+            else:
+                entry.name = self._pci_name(entry.slot)
 
     def _nvidia_gate(self, now: float | None = None) -> str:
         """Whether nvidia-smi may run now, opening a read window if it starts
@@ -1024,6 +1067,39 @@ class GpuSampler:
                     return round(raw / 1_000_000, 1)
         return None
 
+    @staticmethod
+    def _apple_reading(entry: GpuCard, stats: str, memory: str, ram: float | None) -> dict:
+        """What the Apple driver reports in agx_stats and gpu_memory, without a
+        load. It gives its temperature in no documented unit, so that stays
+        blank."""
+        # Newer chips report the clock they run at, older ones the one asked for.
+        hz = keyed_float(stats, "achieved_frequency_hz")
+        if hz is None:
+            hz = keyed_float(stats, "requested_frequency_hz")
+        # Zero until the firmware's first reading.
+        power = keyed_float(stats, "power_mw")
+        used = keyed_float(memory, "user_resident")
+        if used is not None:
+            used += keyed_float(memory, "kernel_resident") or 0.0
+        # The GPU shares the machine's RAM: all of it, unless the driver has a limit.
+        total = keyed_float(memory, "limit") or ram
+        return {
+            "id": entry.slot,
+            "name": entry.name or "Apple",
+            "vendor": "apple",
+            "integrated": entry.integrated,
+            "util": None,
+            "memUsed": used,
+            "memTotal": total if used is not None else None,
+            "temp": None,
+            "power": power / 1000 if power else None,
+            "powerLimit": None,
+            "mhz": hz / 1_000_000 if hz is not None else None,
+            "memMhz": None,
+            "maxMhz": None,
+            "fan": None,
+        }
+
     def _sample_card(self, entry: GpuCard) -> dict:
         if entry.kind == "nvidia":
             with self.lock:
@@ -1037,6 +1113,11 @@ class GpuSampler:
             }
             snapshot["id"] = entry.slot
             return snapshot
+        if entry.kind == "apple":
+            ram = re.search(r"^MemTotal:\s+(\d+)", read_text("/proc/meminfo"), re.MULTILINE)
+            return self._apple_reading(entry, read_text(f"{entry.device}/agx_stats"),
+                                       read_text(f"{entry.device}/gpu_memory"),
+                                       float(ram.group(1)) * 1024 if ram else None)
         # AMD reports utilisation and VRAM through sysfs; i915/xe report
         # neither, so an Intel card carries only its clock and temperature.
         card_dir = os.path.dirname(entry.device)
@@ -1091,11 +1172,23 @@ class GpuSampler:
                         sample["mhz"] = read_float(f"{gt}/freq0/cur_freq")
                 if sample["maxMhz"] is None:
                     sample["maxMhz"] = read_float(f"{gt}/freq0/max_freq")
+            if entry.kind == "apple":
+                old_busy, self.apple_busy = self.apple_busy, None
+                busy = keyed_float(read_text(f"{entry.device}/agx_stats"), "busy_ns")
+                if busy is not None:
+                    now = time.monotonic()
+                    sample["util"] = apple_busy(old_busy, now, busy)
+                    self.apple_busy = (now, busy)
             results.append(sample)
         return results
 
     def integrated_slots(self) -> set[str]:
         return {entry.slot for entry in self.cards if entry.integrated}
+
+    def driver_slots(self) -> dict[str, str]:
+        """The card behind each driver whose clients name no PCI address."""
+        return {driver: entry.slot for entry in self.cards if entry.kind == "apple"
+                for driver in self.APPLE_DRIVERS}
 
     def nvidia_processes(self) -> list[dict]:
         """What each process uses of every NVIDIA card. The proprietary driver
@@ -2307,12 +2400,14 @@ class ProcessSampler:
         open_paren, close = stat.find("("), stat.rfind(")")
         return display_name(pid, stat[open_paren + 1:close]) if 0 <= open_paren < close else f"pid {pid}"
 
-    def gpu_usage(self, integrated: set[str], nvidia: list[dict]) -> dict[str, list[dict]]:
+    def gpu_usage(self, integrated: set[str], drivers: dict[str, str],
+                  nvidia: list[dict]) -> dict[str, list[dict]]:
         """What each process uses of every GPU, by the card's PCI address. DRM
         drivers (amdgpu, i915, xe, nouveau and others) publish each client's
         engine time and memory in /proc/<pid>/fdinfo, readable for the user's
         own processes; NVIDIA's rows come from nvidia-smi instead. A client
-        shared between processes counts once, for the first one found."""
+        shared between processes counts once, for the first one found. A GPU
+        that is no PCI device names only its driver: `drivers` has its card."""
         now = time.monotonic()
         elapsed = now - self.gpu_time if self.gpu_time is not None else 0.0
         # Client ids are recycled, so a long gap starts over.
@@ -2331,6 +2426,9 @@ class ProcessSampler:
                     continue
                 client = parse_drm_fdinfo(read_text(f"/proc/{pid}/fdinfo/{fd}"))
                 if client is None:
+                    continue
+                client["pdev"] = client["pdev"] or drivers.get(client["driver"], "")
+                if not client["pdev"]:
                     continue
                 key = (client["pdev"], client["id"])
                 if key in counters:
@@ -2613,7 +2711,7 @@ def parse_drm_fdinfo(text: str) -> dict | None:
     """The DRM usage stats a driver writes into /proc/<pid>/fdinfo/<fd>, as
     documented in the kernel's drm-usage-stats. Most drivers count busy
     nanoseconds per engine; xe counts busy cycles against total cycles."""
-    client: dict = {"pdev": "", "id": "", "engines": {}, "regions": {}}
+    client: dict = {"driver": "", "pdev": "", "id": "", "engines": {}, "regions": {}}
     legacy: dict[str, int] = {}
 
     def engine(name: str) -> dict:
@@ -2624,7 +2722,9 @@ def parse_drm_fdinfo(text: str) -> dict | None:
         if not sep:
             continue
         value = value.strip()
-        if key == "drm-pdev":
+        if key == "drm-driver":
+            client["driver"] = value
+        elif key == "drm-pdev":
             client["pdev"] = value
         elif key == "drm-client-id":
             client["id"] = value
@@ -2644,7 +2744,7 @@ def parse_drm_fdinfo(text: str) -> dict | None:
             size = fdinfo_size(value)
             if size is not None:
                 legacy[key[11:]] = size
-    if not client["pdev"] or not client["id"]:
+    if not client["id"]:
         return None
     if not client["regions"]:
         client["regions"] = legacy
@@ -2820,7 +2920,7 @@ def main() -> int:
                 if cold_network:
                     procs.network_usage(False)
                 if cold_gpu:
-                    procs.gpu_usage(gpu.integrated_slots(), [])
+                    procs.gpu_usage(gpu.integrated_slots(), gpu.driver_slots(), [])
             except Exception:  # noqa: BLE001 - the real reading reports errors
                 pass
             time.sleep(WARM_UP)
@@ -2870,7 +2970,7 @@ def main() -> int:
             if want_gpu:
                 gpu_primed = True
                 try:
-                    gpu_procs_cache = procs.gpu_usage(gpu.integrated_slots(), gpu.nvidia_processes())
+                    gpu_procs_cache = procs.gpu_usage(gpu.integrated_slots(), gpu.driver_slots(), gpu.nvidia_processes())
                 except Exception as error:  # noqa: BLE001
                     gpu_procs_cache = None
                     payload["errors"].append(f"gpu processes: {error}")

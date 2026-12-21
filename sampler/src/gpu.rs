@@ -20,7 +20,11 @@ enum Kind {
     Nvidia,
     Amd,
     Intel,
+    Apple,
 }
+
+/// The kernel names of the driver for the GPU in Apple silicon.
+const APPLE_DRIVERS: [&str; 2] = ["aurora", "asahi"];
 
 impl Kind {
     fn vendor(self) -> &'static str {
@@ -28,6 +32,7 @@ impl Kind {
             Kind::Nvidia => "nvidia",
             Kind::Amd => "amd",
             Kind::Intel => "intel",
+            Kind::Apple => "apple",
         }
     }
 
@@ -36,6 +41,7 @@ impl Kind {
             Kind::Nvidia => "NVIDIA",
             Kind::Amd => "AMD",
             Kind::Intel => "Intel",
+            Kind::Apple => "Apple",
         }
     }
 }
@@ -76,6 +82,7 @@ impl GpuCard {
             Kind::Amd => hwmon.as_deref().is_some_and(cpu::is_apu_hwmon),
             Kind::Intel => slot.starts_with("0000:00:"),
             Kind::Nvidia => false,
+            Kind::Apple => true,
         };
         Self {
             kind,
@@ -227,6 +234,73 @@ fn xe_busy(old: Option<(Instant, i64)>, now: Instant, idle: i64) -> Option<f64> 
     (elapsed > 0.0 && idle >= prev).then(|| (100.0 * (1.0 - (idle - prev) as f64 / elapsed)).clamp(0.0, 100.0))
 }
 
+/// The driver a sysfs device is bound to, from its uevent.
+fn uevent_driver(uevent: &str) -> &str {
+    uevent
+        .lines()
+        .find_map(|line| line.strip_prefix("DRIVER="))
+        .unwrap_or("")
+}
+
+/// "Apple M1 Pro" from "Apple MacBook Pro (14-inch, M1 Pro, 2021)". The chip's
+/// GPU has no name of its own, and is no PCI device lspci could name.
+fn apple_chip(model: &str) -> String {
+    model
+        .split(['(', ')', ','])
+        .map(str::trim)
+        .find(|part| {
+            let mut chars = part.chars();
+            matches!(chars.next(), Some('M' | 'A')) && chars.next().is_some_and(|c| c.is_ascii_digit())
+        })
+        .map(|chip| format!("Apple {chip}"))
+        .unwrap_or_default()
+}
+
+/// One number from a file of "key value" lines, as the Apple driver writes
+/// them. A value it does not have reads "unsupported" or "stale".
+fn keyed_f64(text: &str, key: &str) -> Option<f64> {
+    text.lines()
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix(' '))
+        .and_then(|value| value.trim().parse().ok())
+}
+
+/// Apple's busy time is cumulative. A reset or a first sample has no rate.
+fn apple_busy(old: Option<(Instant, f64)>, now: Instant, busy: f64) -> Option<f64> {
+    let (then, prev) = old?;
+    let elapsed = now.duration_since(then).as_secs_f64() * 1e9;
+    (elapsed > 0.0 && busy >= prev).then(|| (100.0 * (busy - prev) / elapsed).clamp(0.0, 100.0))
+}
+
+/// What the Apple driver reports in `agx_stats` and `gpu_memory`, without a
+/// load. It gives its temperature in no documented unit, so that stays blank.
+fn apple_reading(card: &GpuCard, stats: &str, memory: &str, ram: Option<f64>) -> Value {
+    let positive = |v: &f64| *v > 0.0;
+    // Newer chips report the clock they run at, older ones the one asked for.
+    let hz = keyed_f64(stats, "achieved_frequency_hz").or_else(|| keyed_f64(stats, "requested_frequency_hz"));
+    // Zero until the firmware's first reading.
+    let power = keyed_f64(stats, "power_mw").filter(positive);
+    let used = keyed_f64(memory, "user_resident")
+        .map(|user| user + keyed_f64(memory, "kernel_resident").unwrap_or(0.0));
+    // The GPU shares the machine's RAM: all of it, unless the driver has a limit.
+    let total = keyed_f64(memory, "limit").filter(positive).or(ram);
+    json!({
+        "id": card.slot,
+        "name": if card.name.is_empty() { card.kind.fallback_name() } else { card.name.as_str() },
+        "vendor": card.kind.vendor(),
+        "integrated": card.integrated,
+        "util": Value::Null,
+        "memUsed": opt_f64(used),
+        "memTotal": opt_f64(used.and(total)),
+        "temp": Value::Null,
+        "power": opt_f64(power.map(|mw| mw / 1000.0)),
+        "powerLimit": Value::Null,
+        "mhz": opt_f64(hz.map(|hz| hz / 1_000_000.0)),
+        "memMhz": Value::Null,
+        "maxMhz": Value::Null,
+        "fan": Value::Null,
+    })
+}
+
 pub struct GpuSampler {
     cards: Vec<GpuCard>,
     latest: Arc<Mutex<HashMap<String, Value>>>,
@@ -241,6 +315,8 @@ pub struct GpuSampler {
     /// NVIDIA cards found asleep this tick, by PCI address.
     asleep: Vec<String>,
     xe_idle: HashMap<String, (Instant, i64)>,
+    /// The Apple GPU's busy time, in nanoseconds, and when it was read.
+    apple_busy: Option<(Instant, f64)>,
 }
 
 impl GpuSampler {
@@ -253,6 +329,7 @@ impl GpuSampler {
             opened: None,
             querying: Arc::new(AtomicBool::new(false)),
             xe_idle: HashMap::new(),
+            apple_busy: None,
             asleep: Vec::new(),
         };
         sampler.detect();
@@ -281,6 +358,13 @@ impl GpuSampler {
                 "0x1002" => Kind::Amd,
                 "0x10de" => Kind::Nvidia,
                 "0x8086" => Kind::Intel,
+                // Part of the chip, so there is no PCI vendor to go by.
+                "" if APPLE_DRIVERS.contains(&uevent_driver(
+                    &read_text(format!("{device}/uevent")).unwrap_or_default(),
+                )) =>
+                {
+                    Kind::Apple
+                }
                 _ => continue,
             };
             let entry = GpuCard::new(kind, device);
@@ -293,7 +377,13 @@ impl GpuSampler {
         // Detection survives unavailable telemetry helpers.
         self.cards = order_cards(found);
         for card in &mut self.cards {
-            card.name = bounded_text(&Self::pci_name(&card.slot), EXTERNAL_TEXT_LIMIT);
+            let name = if card.kind == Kind::Apple {
+                let model = read_text("/proc/device-tree/model").unwrap_or_default();
+                apple_chip(model.trim_end_matches('\0'))
+            } else {
+                Self::pci_name(&card.slot)
+            };
+            card.name = bounded_text(&name, EXTERNAL_TEXT_LIMIT);
         }
     }
 
@@ -518,6 +608,14 @@ impl GpuSampler {
             snapshot["id"] = Value::String(card.slot.clone());
             return snapshot;
         }
+        if card.kind == Kind::Apple {
+            let text = |file: &str| read_text(format!("{}/{file}", card.device)).unwrap_or_default();
+            let ram = read_text("/proc/meminfo").and_then(|raw| {
+                let kib = raw.lines().find_map(|line| line.strip_prefix("MemTotal:"))?;
+                kib.trim().trim_end_matches("kB").trim().parse::<f64>().ok()
+            });
+            return apple_reading(card, &text("agx_stats"), &text("gpu_memory"), ram.map(|kib| kib * 1024.0));
+        }
         // AMD reports utilisation and VRAM through sysfs; i915/xe report
         // neither, so an Intel card carries only its clock and temperature.
         let device = &card.device;
@@ -562,6 +660,15 @@ impl GpuSampler {
             "maxMhz": opt_f64(read_f64(format!("{parent}/gt_max_freq_mhz"))),
             "fan": Value::Null,
         })
+    }
+
+    /// The card behind each driver whose clients name no PCI address.
+    pub fn driver_slots(&self) -> HashMap<String, String> {
+        self.cards
+            .iter()
+            .filter(|c| c.kind == Kind::Apple)
+            .flat_map(|c| APPLE_DRIVERS.map(|driver| (driver.to_string(), c.slot.clone())))
+            .collect()
     }
 
     /// PCI addresses of the cards built into the processor.
@@ -628,6 +735,15 @@ impl GpuSampler {
             } else {
                 self.xe_idle.remove(&card.slot);
             }
+            if card.kind == Kind::Apple {
+                let stats = read_text(format!("{}/agx_stats", card.device)).unwrap_or_default();
+                let old = self.apple_busy.take();
+                if let Some(busy) = keyed_f64(&stats, "busy_ns") {
+                    let now = Instant::now();
+                    sample["util"] = opt_f64(apple_busy(old, now, busy));
+                    self.apple_busy = Some((now, busy));
+                }
+            }
             results.push(sample);
         }
         results
@@ -654,6 +770,65 @@ mod tests {
     }
 
     use super::*;
+
+    // An M1 on linux-aurora 7.3, and an M4 Pro as the driver documents it.
+    const AGX_STATS: &str = "busy_ns 103337241543\njobs 1088384\npstate 1\npower_mw 613\nutil1 12\n\
+util2 11\nutil3 0\nutil4 12\ntemperature_raw 2693\ntemperature_scale 1\nrequested_frequency_hz 396000000\n";
+    const AGX_STATS_QUALIFIED: &str = "utilisation_status valid\nutil_device_percent 40\npstate unsupported\n\
+requested_frequency_hz unsupported\nachieved_frequency_hz unsupported\nbusy_ns unsupported\npower_mw unsupported\n";
+    const GPU_MEMORY: &str = "user_committed 1920527176\nuser_resident 1920522712\nkernel_resident 14991360\n\
+limit 0\nclient_limit 0\nheld_limit 8208719872\n";
+
+    #[test]
+    fn apple_stats_become_a_reading() {
+        let mut gpu = card(Kind::Apple, "206400000.gpu", false);
+        gpu.integrated = true;
+        let reading = apple_reading(&gpu, AGX_STATS, GPU_MEMORY, Some(16e9));
+        assert_eq!(reading["id"], "206400000.gpu");
+        assert_eq!(reading["vendor"], "apple");
+        assert_eq!(reading["name"], "Apple");
+        assert_eq!(reading["integrated"], true);
+        assert_eq!(reading["power"], 0.613);
+        assert_eq!(reading["mhz"], 396.0);
+        assert_eq!(reading["memUsed"], 1_935_514_072.0);
+        assert_eq!(reading["memTotal"], 16e9, "no limit set: the GPU can use all RAM");
+        assert!(reading["temp"].is_null(), "the raw temperature has no documented unit");
+        let limited = apple_reading(&gpu, AGX_STATS, &GPU_MEMORY.replace("\nlimit 0", "\nlimit 8000000000"), Some(16e9));
+        assert_eq!(limited["memTotal"], 8e9);
+    }
+
+    #[test]
+    fn apple_values_the_chip_lacks_stay_blank() {
+        let gpu = card(Kind::Apple, "206400000.gpu", false);
+        for stats in [AGX_STATS_QUALIFIED, "unsupported\n", ""] {
+            let reading = apple_reading(&gpu, stats, "", Some(16e9));
+            for key in ["util", "memUsed", "memTotal", "power", "mhz"] {
+                assert!(reading[key].is_null(), "{key}");
+            }
+        }
+        assert_eq!(keyed_f64(AGX_STATS_QUALIFIED, "busy_ns"), None);
+        assert_eq!(keyed_f64("achieved_frequency_hz 1578000000\n", "achieved_frequency_hz"), Some(1_578_000_000.0));
+    }
+
+    #[test]
+    fn apple_busy_time_becomes_a_load() {
+        let then = Instant::now();
+        let now = then + Duration::from_secs(2);
+        assert_eq!(apple_busy(None, now, 5e8), None);
+        assert_eq!(apple_busy(Some((then, 1e9)), now, 5e8), None);
+        assert_eq!(apple_busy(Some((then, 1e9)), now, 1.5e9), Some(25.0));
+        assert_eq!(apple_busy(Some((then, 1e9)), now, 9e9), Some(100.0));
+    }
+
+    #[test]
+    fn apple_chips_are_named_by_the_machine() {
+        assert_eq!(apple_chip("Apple MacBook Pro (13-inch, M1, 2020)"), "Apple M1");
+        assert_eq!(apple_chip("Apple MacBook Pro (16-inch, M1 Pro, 2021)"), "Apple M1 Pro");
+        assert_eq!(apple_chip("Apple Mac Studio (M2 Ultra, 2023)"), "Apple M2 Ultra");
+        assert_eq!(apple_chip("Some other board"), "");
+        assert_eq!(uevent_driver("DRIVER=aurora\nOF_NAME=gpu"), "aurora");
+        assert_eq!(uevent_driver("OF_NAME=gpu"), "");
+    }
 
     #[test]
     fn nvidia_bus_ids_match_the_sysfs_spelling() {
@@ -741,6 +916,7 @@ mod tests {
             opened: None,
             querying: Arc::new(AtomicBool::new(false)),
             xe_idle: HashMap::new(),
+            apple_busy: None,
             asleep: Vec::new(),
         };
         // sample_card, not sample_all, so the test never starts nvidia-smi.
@@ -764,6 +940,7 @@ mod tests {
             opened: None,
             querying: Arc::new(AtomicBool::new(false)),
             xe_idle: HashMap::new(),
+            apple_busy: None,
             asleep: vec!["0000:01:00.0".to_string()],
         };
         let reading = sampler.sample_card(&sampler.cards[0]);

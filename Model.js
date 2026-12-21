@@ -183,6 +183,7 @@ function gpuShort(gpu) {
     case "nvidia": return "NVD"
     case "amd": return "AMD"
     case "intel": return "INT"
+    case "apple": return "APL"
   }
   return "GPU"
 }

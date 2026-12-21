@@ -49,6 +49,93 @@ class GpuTests(unittest.TestCase):
                 sampler.stop()
 
 
+# An M1 on linux-aurora 7.3, and an M4 Pro as the driver documents it.
+AGX_STATS = """busy_ns 103337241543
+jobs 1088384
+pstate 1
+power_mw 613
+util1 12
+util4 12
+temperature_raw 2693
+temperature_scale 1
+requested_frequency_hz 396000000"""
+AGX_STATS_QUALIFIED = """utilisation_status valid
+util_device_percent 40
+pstate unsupported
+requested_frequency_hz unsupported
+achieved_frequency_hz unsupported
+busy_ns unsupported
+power_mw unsupported"""
+GPU_MEMORY = """user_committed 1920527176
+user_resident 1920522712
+kernel_resident 14991360
+limit 0
+held_limit 8208719872"""
+
+
+class AppleTests(unittest.TestCase):
+    DEVICE = "/sys/class/drm/card0/device"
+
+    def sampler(self):
+        """The three DRM cards of an M1, of which one is the GPU."""
+        values = {
+            f"{self.DEVICE}/uevent": "DRIVER=aurora\nOF_NAME=gpu\nOF_COMPATIBLE_0=apple,agx-t8103",
+            "/sys/class/drm/card1/device/uevent": "DRIVER=adp",
+            "/sys/class/drm/card2/device/uevent": "DRIVER=apple-drm",
+            "/proc/device-tree/model": "Apple MacBook Pro (13-inch, M1, 2020)\0",
+            "/proc/meminfo": "MemTotal:       16000000 kB\nMemFree: 1 kB",
+            f"{self.DEVICE}/agx_stats": AGX_STATS,
+            f"{self.DEVICE}/gpu_memory": GPU_MEMORY,
+        }
+        patcher = patch.dict(NAMESPACE, {
+            "list_dir": lambda path: ["card0", "card1", "card2"] if path == "/sys/class/drm" else [],
+            "read_text": lambda path: values.get(path, ""),
+            "command_path": lambda name: None,
+            "pci_slot": lambda path: "206400000.gpu" if "card0" in path else path,
+        })
+        for started in (patch("os.path.isdir", return_value=True), patcher):
+            started.start()
+            self.addCleanup(started.stop)
+        return NAMESPACE["GpuSampler"](), values
+
+    def test_the_gpu_is_found_beside_the_display_controllers(self):
+        sampler, _ = self.sampler()
+        cards = sampler.sample_all()
+        self.assertEqual([c["id"] for c in cards], ["206400000.gpu"])
+        self.assertEqual((cards[0]["vendor"], cards[0]["name"]), ("apple", "Apple M1"))
+        self.assertTrue(cards[0]["integrated"])
+        self.assertEqual((cards[0]["power"], cards[0]["mhz"]), (0.613, 396.0))
+        self.assertEqual(cards[0]["memUsed"], 1920522712 + 14991360)
+        self.assertEqual(cards[0]["memTotal"], 16000000 * 1024, "no limit set: the GPU can use all RAM")
+        self.assertIsNone(cards[0]["temp"], "the raw temperature has no documented unit")
+        self.assertEqual(sampler.driver_slots()["aurora"], "206400000.gpu")
+
+    def test_load_comes_from_the_change_in_busy_time(self):
+        sampler, values = self.sampler()
+        with patch("time.monotonic", side_effect=lambda: self.now):
+            self.now = 100.0
+            self.assertIsNone(sampler.sample_all()[0]["util"], "one sample has no rate")
+            values[f"{self.DEVICE}/agx_stats"] = AGX_STATS.replace("103337241543", "103837241543")
+            self.now = 102.0
+            self.assertEqual(sampler.sample_all()[0]["util"], 25.0)
+
+    def test_values_the_chip_lacks_stay_blank(self):
+        sampler, values = self.sampler()
+        for stats in (AGX_STATS_QUALIFIED, "unsupported", ""):
+            values[f"{self.DEVICE}/agx_stats"] = stats
+            values[f"{self.DEVICE}/gpu_memory"] = ""
+            sampler.sample_all()
+            card = sampler.sample_all()[0]
+            for key in ("util", "power", "mhz", "memUsed", "memTotal"):
+                self.assertIsNone(card[key], key)
+
+    def test_chips_are_named_by_the_machine(self):
+        chip = NAMESPACE["apple_chip"]
+        self.assertEqual(chip("Apple MacBook Pro (16-inch, M1 Pro, 2021)"), "Apple M1 Pro")
+        self.assertEqual(chip("Apple Mac Studio (M2 Ultra, 2023)"), "Apple M2 Ultra")
+        self.assertEqual(chip("Some other board"), "")
+
+
 class NvidiaAccessTests(unittest.TestCase):
     access = staticmethod(NAMESPACE["nvidia_access"])
 
@@ -184,6 +271,13 @@ class GpuProcessTests(unittest.TestCase):
 
     def test_a_file_without_a_client_is_not_a_drm_client(self):
         self.assertIsNone(NAMESPACE["parse_drm_fdinfo"]("pos:\t0\nflags:\t02\n"))
+
+    def test_a_gpu_that_is_no_pci_device_names_its_driver(self):
+        client = NAMESPACE["parse_drm_fdinfo"](
+            "drm-driver:\taurora\ndrm-client-id:\t23\ndrm-engine-fragment:\t234040941768 ns\n"
+            "drm-resident-system:\t162141600\n")
+        self.assertEqual((client["driver"], client["pdev"]), ("aurora", ""))
+        self.assertEqual(NAMESPACE["client_memory"](client, True), 162141600)
 
     def test_busy_time_becomes_the_busiest_engines_share(self):
         def counter(busy, capacity=1):

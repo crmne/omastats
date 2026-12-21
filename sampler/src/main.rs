@@ -235,7 +235,7 @@ fn main() {
                 let _ = procs.network_usage(false);
             }
             if cold_gpu {
-                let _ = procs.gpu_usage(&gpu.integrated_slots(), Vec::new());
+                let _ = procs.gpu_usage(&gpu.integrated_slots(), &gpu.driver_slots(), Vec::new());
             }
             std::thread::sleep(WARM_UP);
         }
@@ -280,7 +280,7 @@ fn main() {
             gpu_procs_cache = if want_gpu {
                 gpu_primed = true;
                 let nvidia = gpu.nvidia_processes();
-                Some(procs.gpu_usage(&gpu.integrated_slots(), nvidia))
+                Some(procs.gpu_usage(&gpu.integrated_slots(), &gpu.driver_slots(), nvidia))
             } else {
                 if gpu_primed {
                     procs.reset_gpu();
