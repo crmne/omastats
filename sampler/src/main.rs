@@ -260,6 +260,12 @@ fn main() {
             sensors_cache = sensors.sample(now);
         }
         let mut gpus = gpu.sample_all();
+        // nvidia-smi may list its processes only within that window as well.
+        let nvidia = if slow_due && want_gpu {
+            gpu.nvidia_processes()
+        } else {
+            Vec::new()
+        };
         if slow_due {
             battery_cache = battery::sample_battery();
             if detail > 0 {
@@ -285,7 +291,6 @@ fn main() {
             };
             gpu_procs_cache = if want_gpu {
                 gpu_primed = true;
-                let nvidia = gpu.nvidia_processes();
                 Some(procs.gpu_usage(&gpu.integrated_slots(), nvidia))
             } else {
                 if gpu_primed {

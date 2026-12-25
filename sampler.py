@@ -2994,6 +2994,13 @@ def main() -> int:
         except Exception as error:  # noqa: BLE001
             payload["gpus"] = None
             payload["errors"].append(f"gpus: {error}")
+        # nvidia-smi may list its processes only within that window as well.
+        nvidia_processes: list[dict] = []
+        if slow_due and want_gpu:
+            try:
+                nvidia_processes = gpu.nvidia_processes()
+            except Exception as error:  # noqa: BLE001
+                payload["errors"].append(f"gpu processes: {error}")
         if slow_due:
             try:
                 battery_cache = sample_battery()
@@ -3001,7 +3008,8 @@ def main() -> int:
                 battery_cache = None
                 payload["errors"].append(f"battery: {error}")
             if detail:
-                since = elapsed if last_procs is None else max(0.05, now_mono - last_procs)
+                read_at = time.monotonic()
+                since = elapsed if last_procs is None else max(0.05, read_at - last_procs)
                 try:
                     # The Disks page lists the processes on each drive.
                     drives = disks.mount_keys if focus == "disks" else None
@@ -3009,7 +3017,7 @@ def main() -> int:
                 except Exception as error:  # noqa: BLE001
                     procs_cache = None
                     payload["errors"].append(f"procs: {error}")
-                last_procs = now_mono
+                last_procs = read_at
             else:
                 procs.reset()
                 procs_cache = None
@@ -3024,7 +3032,7 @@ def main() -> int:
             if want_gpu:
                 gpu_primed = True
                 try:
-                    gpu_procs_cache = procs.gpu_usage(gpu.integrated_slots(), gpu.nvidia_processes())
+                    gpu_procs_cache = procs.gpu_usage(gpu.integrated_slots(), nvidia_processes)
                 except Exception as error:  # noqa: BLE001
                     gpu_procs_cache = None
                     payload["errors"].append(f"gpu processes: {error}")

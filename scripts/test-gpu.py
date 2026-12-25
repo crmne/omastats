@@ -3,6 +3,8 @@
 
 from pathlib import Path
 from types import SimpleNamespace
+import io
+import json
 import os
 import tempfile
 import unittest
@@ -543,6 +545,67 @@ class PowerLimitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as hwmon:
             Path(hwmon, "power1_cap").write_text("355000000\n")
             self.assertEqual(NAMESPACE["GpuSampler"]._hwmon_power_limit(hwmon), 355.0)
+
+
+class ReadWindowTests(unittest.TestCase):
+    def test_nvidia_processes_are_read_before_slow_work_closes_the_window(self):
+        """A suspendable NVIDIA card may be asked for half a second at a time.
+        Its process list has to be read in that time, however long the battery
+        and process walks after it take."""
+        clock = [100.0]
+
+        class Wake:
+            ticks = 0
+
+            def wait(self, seconds):
+                self.ticks += 1
+                clock[0] += seconds
+                controller.stop = self.ticks == 8
+
+            def clear(self):
+                pass
+
+        class Quiet:
+            def sample(self, *args):
+                return {}
+
+            reset = reset_gpu = sample
+
+            def gpu_usage(self, *cards_and_nvidia):
+                return {row["slot"]: [row] for row in cards_and_nvidia[-1]}
+
+        controller = NAMESPACE["Controller"](1.0)
+        controller.wake = Wake()
+        controller.listen = lambda: None
+        output = SimpleNamespace(buffer=io.BytesIO())
+
+        def slow_battery():
+            clock[0] += 0.6
+
+        def run(command, *args, **kwargs):
+            if "pmon" in command:
+                return "# gpu pid type sm mem fb command\n0 42 G 7 1 100 game\n"
+            return "0, 00000000:01:00.0\n" if "--query-gpu=index,pci.bus_id" in command else ""
+
+        with patch("os.path.isdir", return_value=True), \
+             patch("time.monotonic", side_effect=lambda: clock[0]), \
+             patch("time.sleep", side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
+             patch("sys.argv", ["sampler.py", "--python", "--detail", "--focus", "gpu"]), \
+             patch("sys.stdout", output), \
+             patch.dict(NAMESPACE, {
+                 "Controller": lambda interval: controller,
+                 "CpuSampler": Quiet, "PowerSampler": Quiet, "DiskSampler": Quiet,
+                 "NetworkSampler": Quiet, "SensorSampler": Quiet, "ProcessSampler": Quiet,
+                 "sample_memory": dict, "sample_battery": slow_battery, "run": run,
+                 "list_dir": lambda path: ["card0"] if path == "/sys/class/drm" else [],
+                 "read_text": lambda path: "0x10de" if path.endswith("/vendor") else "",
+                 "command_path": lambda name: f"/usr/bin/{name}" if name == "nvidia-smi" else None,
+                 "pci_slot": lambda path: "0000:01:00.0",
+                 "runtime_state": lambda device: 5.0,
+             }):
+            self.assertEqual(NAMESPACE["main"](), 0)
+        listed = [json.loads(line)["gpus"][0]["procs"] for line in output.buffer.getvalue().splitlines()]
+        self.assertIn("game", [row["name"] for procs in listed for row in procs])
 
 
 if __name__ == "__main__":
