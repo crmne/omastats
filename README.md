@@ -145,6 +145,9 @@ omarchy plugin add https://github.com/crmne/omastats.git --enable
 Or by hand: copy this directory to `~/.config/omarchy/plugins/crmne.omastats/`, then
 `omarchy plugin enable crmne.omastats`.
 
+OmaStats runs on Omarchy's built-in bar and on replacement or cloned bars, with
+one sampler for every copy of the widget.
+
 ## Remove
 
 ```bash

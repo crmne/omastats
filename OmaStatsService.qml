@@ -4,6 +4,7 @@ import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import "Model.js" as Model
+import "Bridge.js" as Bridge
 
 // One sampler process per shell, shared by every bar instance on every
 // monitor. Holds the latest snapshot, the rolling histories the graphs draw
@@ -321,8 +322,10 @@ Item {
     function onForegroundChanged() { colorsFile.reload() }
   }
 
+  Component.onCompleted: Bridge.publish(root)
   Component.onDestruction: {
     root.destroying = true
+    Bridge.clear(root)
     restartTimer.stop()
     if (sampler.running) {
       sampler.write("quit\n")

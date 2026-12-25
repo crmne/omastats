@@ -12,6 +12,9 @@ application, add a hosted service, require root, or collect telemetry.
 - `OmaStatsService.qml` owns the single sampler process shared by every widget
   instance. Keep detail and full-process reference counts balanced, stop the
   process on destruction, and keep restart backoff bounded.
+- Omarchy's `serviceFor()` answers null on every bar but its built-in one, so the
+  service also publishes itself in `Bridge.js`, which the widget reads when the
+  shell has no service for it. Never start a second service or sampler instead.
 - `Model.js` contains pure formatting, history, settings, module, and palette
   helpers. Prefer putting reusable calculations there instead of duplicating
   them in QML views.

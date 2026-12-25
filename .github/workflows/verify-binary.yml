@@ -216,3 +216,29 @@ jobs:
                   process.kill()
                   process.wait()
           PY
+
+  widget:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    container:
+      image: archlinux@sha256:84cd9ef000b3cff245ec028e87965b84724f4bf1cc63fc2741ba927b88515ed6
+    steps:
+      - name: Install Quickshell and the Omarchy 4.6.3 shell source
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i '1cServer = https://archive.archlinux.org/repos/2026/12/20/$repo/os/$arch' /etc/pacman.d/mirrorlist
+          sed -i '2,$d' /etc/pacman.d/mirrorlist
+          pacman -Syy --noconfirm archlinux-keyring
+          pacman -Su --noconfirm --needed git python quickshell
+          git init -q /usr/share/omarchy
+          git -C /usr/share/omarchy fetch -q --depth 1 https://github.com/omacom/omarchy.git 470ba00c2fc246eaa5903863d9a81c48225687e1
+          git -C /usr/share/omarchy checkout -q FETCH_HEAD
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - name: Load the widget and its service on a replacement bar
+        run: python scripts/test-widget-service.py

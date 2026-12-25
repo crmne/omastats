@@ -5,6 +5,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
+import "Bridge.js" as Bridge
 import "ui" as UI
 
 // Bar entry point. One instance per bar per monitor; every instance shares
@@ -14,7 +15,12 @@ Panel {
   moduleName: "crmne.omastats"
   ipcTarget: ""
 
-  readonly property var service: bar && bar.shell ? bar.shell.serviceFor("crmne.omastats") : null
+  // Only Omarchy's built-in bar looks the service up for a widget. On any other
+  // bar it comes from Bridge.js, and it is the same service either way.
+  readonly property var hostedService: bar && bar.shell && typeof bar.shell.serviceFor === "function"
+    ? bar.shell.serviceFor("crmne.omastats") || null : null
+  property var bridgedService: null
+  readonly property var service: hostedService || bridgedService
   readonly property bool vertical: bar ? bar.vertical : false
   readonly property int barSize: bar ? bar.barSize : Style.bar.sizeHorizontal
   readonly property int graphWidth: Math.round(Model.clamp(setting("graphWidth", Model.SETTINGS.graphWidth), 16, 120))
@@ -85,6 +91,16 @@ Panel {
   property bool searchActive: false
   property var searchField: null
   property bool fullHeld: false
+
+  // Bridge.js cannot announce a new service, so ask until there is one. It
+  // turns null again when the shell unloads the service, as on a plugin reload.
+  Timer {
+    interval: 500
+    repeat: true
+    triggeredOnStart: true
+    running: !root.service
+    onTriggered: root.bridgedService = Bridge.current()
+  }
 
   // Keep an already confirmed request running when its page is unloaded.
   readonly property alias processActions: memoryActions
