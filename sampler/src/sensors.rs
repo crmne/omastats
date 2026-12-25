@@ -39,8 +39,10 @@ pub struct SensorSampler {
 }
 
 fn pretty_chip(name: &str) -> String {
-    let table: [(&str, &str); 18] = [
+    let table: [(&str, &str); 20] = [
         ("applesmc", "SMC"),
+        ("macsmc_hwmon", "SMC"),
+        ("macsmc_soc_die", "SoC die"),
         ("k10temp", "CPU"),
         ("zenpower", "CPU"),
         ("coretemp", "CPU"),
@@ -120,6 +122,16 @@ fn sensor_id(chip: &Chip, key: &str, shared: bool) -> String {
     } else {
         format!("{}/{key}", chip.name)
     }
+}
+
+/// Whether an Apple silicon SMC temperature is labelled with nothing but its
+/// raw four-character key, such as "TVA0". An M5 Pro lists over 250 of them,
+/// each reading is a request to the SMC, and none says what it measures.
+fn raw_smc_key(chip: &str, label: &str) -> bool {
+    chip == "macsmc_hwmon"
+        && label.len() == 4
+        && label.starts_with('T')
+        && label.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 /// Super-IO monitoring chips, which some boards expose through two drivers
@@ -257,15 +269,16 @@ impl SensorSampler {
             for entry in list_dir(&path) {
                 if entry.starts_with("temp") && entry.ends_with("_input") {
                     let key = entry[..entry.len() - 6].to_string();
+                    let label = read_text(format!("{path}/{key}_label")).unwrap_or_default();
+                    if raw_smc_key(&name, &label) {
+                        continue;
+                    }
                     let max = read_i64(format!("{path}/{key}_max"))
                         .filter(|v| *v > 0)
                         .or_else(|| read_i64(format!("{path}/{key}_crit")))
                         .unwrap_or(0);
                     temps.push(Temp {
-                        label: bounded_text(
-                            &read_text(format!("{path}/{key}_label")).unwrap_or_default(),
-                            EXTERNAL_TEXT_LIMIT,
-                        ),
+                        label: bounded_text(&label, EXTERNAL_TEXT_LIMIT),
                         path: format!("{path}/{entry}"),
                         max,
                         key,
@@ -411,6 +424,15 @@ mod tests {
             "nvme@0000:02:00.0/temp1"
         );
         assert_eq!(sensor_id(&chip("nvme", ""), "temp1", true), "nvme/temp1");
+    }
+
+    #[test]
+    fn only_raw_smc_keys_are_left_out() {
+        assert!(raw_smc_key("macsmc_hwmon", "TVA0"));
+        assert!(raw_smc_key("macsmc_hwmon", "Tg0x"));
+        assert!(!raw_smc_key("macsmc_hwmon", "NAND Flash Temperature"));
+        assert!(!raw_smc_key("macsmc_hwmon", ""));
+        assert!(!raw_smc_key("k10temp", "Tctl"));
     }
 
     #[test]

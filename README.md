@@ -61,6 +61,14 @@ there, because the card has no tachometer of its own: OmaStats leaves them out
 rather than show 0 rpm beside the SMC fans that are actually running. A card
 in a Thunderbolt enclosure keeps its fans.
 
+On Apple silicon under Linux, the SMC can list hundreds of temperatures by a raw
+four-character key, such as `TVA0`, with nothing to say what they measure.
+OmaStats leaves those out, which also saves asking the SMC for each of them every
+second. Its fans, and any temperature the kernel gives a real name, are shown.
+A raw one chosen for the bar in an earlier version is no longer drawn there; the
+CPU temperature stands in when nothing else is chosen. Pick another reading under
+**Settings → Sensors**.
+
 Each GPU card lists the processes using it, with how busy each keeps the card's
 busiest engine and how much memory it holds. AMD, Intel and other DRM drivers
 publish these per process in `/proc/<pid>/fdinfo`, which shows your own
@@ -82,10 +90,10 @@ package power, the RAPL zones beside it (cores, integrated graphics, memory,
 and Intel's platform zone) when they are readable, each discrete GPU, and the
 power supply's output when it reports one over USB (Corsair's `corsairpsu`
 driver). Its headline total is measured when something measures the whole
-machine: the power supply, the battery a laptop runs on, or the platform zone,
-in that order. Otherwise it is the CPU package plus the discrete GPUs, and is
-labelled as such, since fans, drives and the rest of the board are not
-counted. A laptop's battery cards follow below.
+machine: the power supply, the SMC of a Mac with Apple silicon, the battery a
+laptop runs on, or the platform zone, in that order. Otherwise it is the CPU
+package plus the discrete GPUs, and is labelled as such, since fans, drives and
+the rest of the board are not counted. A laptop's battery cards follow below.
 
 Peripheral batteries (a Bluetooth mouse or keyboard, a stylus) refresh every
 ten minutes, and a failed read is retried after 30 seconds. Reading one makes

@@ -277,6 +277,19 @@ def rate(now: float | None, prev: float | None, elapsed: float) -> float:
 # ----------------------------------------------------------------------------- CPU
 
 
+def count_cores(root: str, threads: int) -> int:
+    """Physical cores among the first `threads` CPUs, or 0 when the kernel does
+    not say. On ARM each cluster may number its cores from zero, so a core is
+    known by its package, cluster and id together."""
+    cores = set()
+    for i in range(threads):
+        package, cluster, core = (read_text(f"{root}/cpu{i}/topology/{name}")
+                                  for name in ("physical_package_id", "cluster_id", "core_id"))
+        if core:
+            cores.add((package, cluster, core))
+    return len(cores)
+
+
 class CpuSampler:
     def __init__(self) -> None:
         self.prev_total: list[int] | None = None
@@ -318,13 +331,7 @@ class CpuSampler:
                 model = line.split(":", 1)[1].strip()
                 break
         threads = os.cpu_count() or 1
-        core_ids = set()
-        for i in range(threads):
-            core = read_text(f"/sys/devices/system/cpu/cpu{i}/topology/core_id")
-            pkg = read_text(f"/sys/devices/system/cpu/cpu{i}/topology/physical_package_id")
-            if core != "":
-                core_ids.add((pkg, core))
-        cores = len(core_ids) or threads
+        cores = count_cores("/sys/devices/system/cpu", threads) or threads
         efficiency = self._cpu_list(read_text("/sys/devices/cpu_atom/cpus"))
         max_khz = read_int("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
         model = re.sub(r"\s+", " ", model)
@@ -582,6 +589,19 @@ class PowerSource:
 PSU_HWMON = ("corsairpsu",)
 
 
+def find_system_power(root: str) -> str | None:
+    """The whole machine's draw as an Apple silicon SMC measures it."""
+    for hw in sorted(list_dir(root)):
+        path = f"{root}/{hw}"
+        if read_text(f"{path}/name") != "macsmc_hwmon":
+            continue
+        for entry in list_dir(path):
+            if (entry.startswith("power") and entry.endswith("_input")
+                    and read_text(f"{path}/{entry[:-6]}_label").lower() == "total system power"):
+                return f"{path}/{entry}"
+    return None
+
+
 class PowerSampler:
     """Power readings beyond the CPU package and each GPU: the RAPL zones
     inside and beside the package (core, uncore, dram, psys), and the whole
@@ -599,6 +619,7 @@ class PowerSampler:
                 continue
             self.zones.append((name.split("-")[0], f"{base}/energy_uj", read_int(f"{base}/max_energy_range_uj", 0) or 0))
         self.psu = self._find_psu()
+        self.system = find_system_power("/sys/class/hwmon")
 
     @staticmethod
     def _find_psu() -> str | None:
@@ -625,10 +646,11 @@ class PowerSampler:
                     continue
                 zones[kind] = zones.get(kind, 0.0) + energy_delta(value, before, limit) / 1e6 / seconds
         self.prev = (energy, now)
-        raw = read_float(self.psu) if self.psu else None
+        psu, system = (read_float(path) if path else None for path in (self.psu, self.system))
         return {
             "zones": {kind: round(watts, 1) for kind, watts in zones.items()},
-            "psu": round(raw / 1e6, 1) if raw is not None else None,
+            "psu": round(psu / 1e6, 1) if psu is not None else None,
+            "system": round(system / 1e6, 1) if system is not None else None,
         }
 
 
@@ -1933,6 +1955,13 @@ def without_phantom_gpu_fans(chips: list[dict], external=None) -> list[dict]:
             for chip in chips]
 
 
+def raw_smc_key(chip: str, label: str) -> bool:
+    """Whether an Apple silicon SMC temperature is labelled with nothing but its
+    raw four-character key, such as "TVA0". An M5 Pro lists over 250 of them,
+    each reading is a request to the SMC, and none says what it measures."""
+    return chip == "macsmc_hwmon" and re.fullmatch(r"T[A-Za-z0-9]{3}", label) is not None
+
+
 class SensorSampler:
     def __init__(self) -> None:
         self.chips: list[dict] = []
@@ -1959,9 +1988,12 @@ class SensorSampler:
                     break
                 if entry.startswith("temp") and entry.endswith("_input"):
                     key = entry[:-6]
+                    label = read_text(f"{path}/{key}_label")
+                    if raw_smc_key(name, label):
+                        continue
                     temps.append({
                         "key": key,
-                        "label": bounded_text(read_text(f"{path}/{key}_label")),
+                        "label": bounded_text(label),
                         "path": f"{path}/{entry}",
                         "max": read_int(f"{path}/{key}_max") or read_int(f"{path}/{key}_crit") or 0,
                     })
@@ -2020,7 +2052,8 @@ class SensorSampler:
     @staticmethod
     def _pretty_chip(name: str) -> str:
         table = {
-            "applesmc": "SMC", "k10temp": "CPU", "zenpower": "CPU", "coretemp": "CPU", "nvme": "NVMe",
+            "applesmc": "SMC", "macsmc_hwmon": "SMC", "macsmc_soc_die": "SoC die",
+            "k10temp": "CPU", "zenpower": "CPU", "coretemp": "CPU", "nvme": "NVMe",
             "drivetemp": "Drive", "amdgpu": "GPU", "nouveau": "GPU", "i915": "GPU",
             "acpitz": "ACPI", "iwlwifi_1": "Wi-Fi", "mt7921_phy0": "Wi-Fi",
             "spd5118": "Memory", "jc42": "Memory", "thinkpad": "ThinkPad",
