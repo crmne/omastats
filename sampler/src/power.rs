@@ -21,6 +21,7 @@ pub struct PowerSampler {
     zones: Vec<Zone>,
     prev: Option<(Vec<Option<u64>>, Instant)>,
     psu: Option<String>,
+    system: Option<String>,
 }
 
 impl PowerSampler {
@@ -41,7 +42,7 @@ impl PowerSampler {
             zones.push(Zone { name: zone_kind(&name).to_string(), energy, range });
         }
         zones.sort_by(|a, b| a.energy.cmp(&b.energy));
-        Self { zones, prev: None, psu: find_psu() }
+        Self { zones, prev: None, psu: find_psu(), system: find_system("/sys/class/hwmon") }
     }
 
     pub fn sample(&mut self) -> Value {
@@ -68,13 +69,13 @@ impl PowerSampler {
             *value = json!(round1(value.as_f64().unwrap_or(0.0)));
         }
         self.prev = Some((energy, now));
-        let psu = self
-            .psu
-            .as_ref()
-            .and_then(read_text)
-            .and_then(|v| v.parse::<f64>().ok())
-            .map(|uw| round1(uw / 1e6));
-        json!({ "zones": zones, "psu": psu })
+        let watts = |path: &Option<String>| {
+            path.as_ref()
+                .and_then(read_text)
+                .and_then(|v| v.parse::<f64>().ok())
+                .map(|uw| round1(uw / 1e6))
+        };
+        json!({ "zones": zones, "psu": watts(&self.psu), "system": watts(&self.system) })
     }
 }
 
@@ -93,6 +94,28 @@ fn delta(now: u64, before: u64, range: u64) -> u64 {
     } else {
         0
     }
+}
+
+/// The whole machine's draw as an Apple silicon SMC measures it.
+fn find_system(root: &str) -> Option<String> {
+    let mut chips = list_dir(root);
+    chips.sort();
+    for hw in chips {
+        let path = format!("{root}/{hw}");
+        if read_text(format!("{path}/name")).as_deref() != Some("macsmc_hwmon") {
+            continue;
+        }
+        let total = list_dir(&path).into_iter().find(|e| {
+            e.starts_with("power")
+                && e.ends_with("_input")
+                && read_text(format!("{path}/{}_label", &e[..e.len() - 6]))
+                    .is_some_and(|l| l.eq_ignore_ascii_case("total system power"))
+        });
+        if let Some(entry) = total {
+            return Some(format!("{path}/{entry}"));
+        }
+    }
+    None
 }
 
 /// The power supply's total output: its input labelled "power total", or
@@ -130,6 +153,23 @@ mod tests {
         assert_eq!(zone_kind("dram"), "dram");
         assert_eq!(zone_kind("psys"), "psys");
         assert_eq!(zone_kind("package-0"), "package");
+    }
+
+    #[test]
+    fn the_smc_reports_the_whole_machine() {
+        let dir = std::env::temp_dir().join(format!("omastats-smc-power-{}", std::process::id()));
+        let chip = dir.join("hwmon3");
+        std::fs::create_dir_all(&chip).unwrap();
+        std::fs::write(chip.join("name"), "macsmc_hwmon\n").unwrap();
+        for (key, label) in [("power1", "AC Input Power"), ("power2", "Total System Power")] {
+            std::fs::write(chip.join(format!("{key}_label")), label).unwrap();
+            std::fs::write(chip.join(format!("{key}_input")), "8200000\n").unwrap();
+        }
+        let root = dir.to_string_lossy().to_string();
+        assert_eq!(find_system(&root), Some(format!("{root}/hwmon3/power2_input")));
+        std::fs::write(chip.join("name"), "other\n").unwrap();
+        assert_eq!(find_system(&root), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

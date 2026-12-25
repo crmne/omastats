@@ -250,6 +250,21 @@ pub fn is_apu_hwmon(base: &str) -> bool {
     })
 }
 
+/// Physical cores among the first `threads` CPUs, or 0 when the kernel does
+/// not say. On ARM each cluster may number its cores from zero, so a core is
+/// known by its package, cluster and id together.
+fn count_cores(root: &str, threads: usize) -> usize {
+    let mut cores = std::collections::HashSet::new();
+    for i in 0..threads {
+        let id = |file: &str| read_text(format!("{root}/cpu{i}/topology/{file}")).unwrap_or_default();
+        let core = id("core_id");
+        if !core.is_empty() {
+            cores.insert((id("physical_package_id"), id("cluster_id"), core));
+        }
+    }
+    cores.len()
+}
+
 fn cpu_list(raw: &str) -> Vec<usize> {
     const CPU_LIST_LIMIT: usize = 4096;
     let mut out = Vec::new();
@@ -320,22 +335,9 @@ impl CpuSampler {
         let threads = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(1);
-        let mut core_ids = std::collections::HashSet::new();
-        for i in 0..threads {
-            let core = read_text(format!("/sys/devices/system/cpu/cpu{i}/topology/core_id"));
-            let pkg = read_text(format!(
-                "/sys/devices/system/cpu/cpu{i}/topology/physical_package_id"
-            ));
-            if let Some(core) = core {
-                if !core.is_empty() {
-                    core_ids.insert((pkg.unwrap_or_default(), core));
-                }
-            }
-        }
-        let cores = if core_ids.is_empty() {
-            threads
-        } else {
-            core_ids.len()
+        let cores = match count_cores("/sys/devices/system/cpu", threads) {
+            0 => threads,
+            n => n,
         };
         let efficiency = cpu_list(&read_text("/sys/devices/cpu_atom/cpus").unwrap_or_default());
         let max_mhz = read_i64("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
@@ -534,6 +536,32 @@ mod tests {
         assert_eq!(ppt_watts(165_000.0), 165.0);
         // A real sub-watt reading is not mistaken for hundreds of watts.
         assert_eq!(ppt_watts(800_000.0), 0.8);
+    }
+
+    #[test]
+    fn cores_are_counted_per_cluster() {
+        let dir = std::env::temp_dir().join(format!("omastats-cores-{}", std::process::id()));
+        let cpu = |i: usize, cluster: Option<&str>, core: &str| {
+            let topology = dir.join(format!("cpu{i}/topology"));
+            std::fs::create_dir_all(&topology).unwrap();
+            std::fs::write(topology.join("physical_package_id"), "0\n").unwrap();
+            std::fs::write(topology.join("core_id"), core).unwrap();
+            if let Some(cluster) = cluster {
+                std::fs::write(topology.join("cluster_id"), cluster).unwrap();
+            }
+        };
+        // Two threads of one core, then a second cluster counting from zero.
+        cpu(0, Some("0"), "0");
+        cpu(1, Some("0"), "0");
+        cpu(2, Some("0"), "1");
+        cpu(3, Some("1"), "0");
+        // A kernel without cluster ids.
+        cpu(4, None, "7");
+        let root = dir.to_string_lossy().to_string();
+        assert_eq!(count_cores(&root, 2), 1);
+        assert_eq!(count_cores(&root, 5), 4);
+        assert_eq!(count_cores(&format!("{root}/missing"), 5), 0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

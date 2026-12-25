@@ -474,6 +474,19 @@ test("the widget never writes device ids back to a shared shell.json", () => {
     "nvme@0000:02:00.0/temp1");
 });
 
+test("a saved raw SMC temperature is dropped, never swapped for another", () => {
+  const snapshot = { cpu: { temp: 67 }, gpus: [], sensors: {
+    temps: [{ id: "macsmc_hwmon/temp9", chip: "SMC", label: "NAND Flash Temperature", value: 41 }],
+    fans: [{ id: "macsmc_hwmon/fan1", chip: "SMC", label: "Fan 1", rpm: 2280 }] } };
+  const saved = { barSensors: "macsmc_hwmon/temp1,macsmc_hwmon/temp9,macsmc_hwmon/fan1" };
+  const ids = model.parseList(model.settingValue(model.withStableSettings(saved, snapshot), "barSensors"));
+  assert.deepEqual(plain(ids), saved.barSensors.split(","));
+  const readings = ids.map(id => model.sensorReading(snapshot, id, "Celsius"));
+  assert.equal(readings[0], null);
+  assert.equal(readings[1].celsius, 41);
+  assert.equal(readings[2].rpm, 2280);
+});
+
 test("a shared discrete GPU choice suits a dGPU desktop, an APU laptop and a machine without a GPU", () => {
   const nvidia = { id: "0000:01:00.0", vendor: "nvidia", util: 12 };
   const radeon = { id: "0000:01:00.0", vendor: "amd", integrated: false, util: 0 };
@@ -640,6 +653,12 @@ test("power totals prefer what measures the whole machine", () => {
   assert.equal(psu.total, 245.5);
   assert.equal(psu.source, "psu");
   assert.ok(psu.rows.some(r => r.label === "CPU cores" && r.watts === 80.2));
+
+  const mac = model.powerSummary({ cpu: {}, power: { zones: {}, psu: null, system: 13.4 },
+    battery: { present: true, status: "Discharging", power: 12.9 } });
+  assert.equal(mac.total, 13.4, "the SMC measures the machine itself");
+  assert.equal(mac.source, "system");
+  assert.equal(mac.rows.length, 0, "the total is not repeated as a row");
 
   const laptop = model.powerSummary({ cpu: { power: 8 }, gpus: [{ id: "0000:01:00.0", asleep: true }],
     battery: { present: true, status: "Discharging", power: 14.2, acOnline: false }, power: { zones: { psys: 12 } } });

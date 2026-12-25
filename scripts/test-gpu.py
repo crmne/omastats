@@ -444,6 +444,45 @@ class PowerSamplerTests(unittest.TestCase):
             self.assertEqual(sampler.sample()["zones"], {"core": 15.0, "dram": 2.0})
 
 
+class AppleSiliconTests(unittest.TestCase):
+    def test_cores_are_counted_per_cluster(self):
+        with tempfile.TemporaryDirectory() as root:
+            # Two threads of one core, a second cluster counting from zero,
+            # and a kernel without cluster ids.
+            for i, (cluster, core) in enumerate([("0", "0"), ("0", "0"), ("0", "1"), ("1", "0"), (None, "7")]):
+                topology = Path(root, f"cpu{i}/topology")
+                topology.mkdir(parents=True)
+                Path(topology, "physical_package_id").write_text("0\n")
+                Path(topology, "core_id").write_text(core)
+                if cluster is not None:
+                    Path(topology, "cluster_id").write_text(cluster)
+            count = NAMESPACE["count_cores"]
+            self.assertEqual(count(root, 2), 1)
+            self.assertEqual(count(root, 5), 4)
+            self.assertEqual(count(f"{root}/missing", 5), 0)
+
+    def test_only_raw_smc_keys_are_left_out(self):
+        raw = NAMESPACE["raw_smc_key"]
+        self.assertTrue(raw("macsmc_hwmon", "TVA0"))
+        self.assertTrue(raw("macsmc_hwmon", "Tg0x"))
+        self.assertFalse(raw("macsmc_hwmon", "NAND Flash Temperature"))
+        self.assertFalse(raw("macsmc_hwmon", ""))
+        self.assertFalse(raw("k10temp", "Tctl"))
+
+    def test_the_smc_reports_the_whole_machine(self):
+        with tempfile.TemporaryDirectory() as root:
+            chip = Path(root, "hwmon3")
+            chip.mkdir()
+            Path(chip, "name").write_text("macsmc_hwmon\n")
+            for key, label in (("power1", "AC Input Power"), ("power2", "Total System Power")):
+                Path(chip, f"{key}_label").write_text(label)
+                Path(chip, f"{key}_input").write_text("8200000\n")
+            find = NAMESPACE["find_system_power"]
+            self.assertEqual(find(root), f"{root}/hwmon3/power2_input")
+            Path(chip, "name").write_text("other\n")
+            self.assertIsNone(find(root))
+
+
 class AppleSmcTests(unittest.TestCase):
     def test_fans_come_from_the_acpi_device(self):
         with tempfile.TemporaryDirectory() as smc:

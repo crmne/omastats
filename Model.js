@@ -1116,8 +1116,9 @@ function finiteWatts(v) {
 // Every power reading the machine offers, and the best total among them:
 // {rows: [{id, label, watts, detail}], cpu, gpu, total, source, detail}.
 // The total is measured when something measures the whole machine (its
-// power supply, the battery it runs on, or RAPL's platform zone); otherwise
-// it is the CPU package plus the discrete GPUs, and says so.
+// power supply, an Apple silicon SMC, the battery it runs on, or RAPL's
+// platform zone); otherwise it is the CPU package plus the discrete GPUs, and
+// says so.
 function powerSummary(snapshot) {
   var s = snapshot || {}
   var cpu = s.cpu || {}
@@ -1153,8 +1154,11 @@ function powerSummary(snapshot) {
   var psu = finiteWatts(power.psu) ? Number(power.psu) : null
   if (psu !== null) rows.push({ id: "psu", label: "Power supply", watts: psu, detail: "" })
 
+  var system = finiteWatts(power.system) ? Number(power.system) : null
+
   var total = null, source = "", detail = ""
   if (psu !== null) { total = psu; source = "psu"; detail = "Measured at the power supply" }
+  else if (system !== null) { total = system; source = "system"; detail = "Whole machine, measured by the SMC" }
   else if (batteryWatts !== null && status === "Discharging") { total = batteryWatts; source = "battery"; detail = "Drawn from the battery" }
   else if (finiteWatts(zones.psys)) { total = Number(zones.psys); source = "psys"; detail = "Platform, measured by RAPL" }
   else if (cpuWatts !== null || gpuWatts !== null) {
