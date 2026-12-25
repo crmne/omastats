@@ -61,6 +61,8 @@ struct EngineCounter {
 /// One DRM client read from fdinfo.
 #[derive(Default)]
 struct DrmClient {
+    driver: String,
+    /// Empty for a GPU that is not a PCI device.
     pdev: String,
     id: String,
     engines: HashMap<String, EngineCounter>,
@@ -92,7 +94,9 @@ fn parse_drm_fdinfo(text: &str) -> Option<DrmClient> {
             continue;
         };
         let value = value.trim();
-        if key == "drm-pdev" {
+        if key == "drm-driver" {
+            client.driver = value.to_string();
+        } else if key == "drm-pdev" {
             client.pdev = value.to_string();
         } else if key == "drm-client-id" {
             client.id = value.to_string();
@@ -122,7 +126,7 @@ fn parse_drm_fdinfo(text: &str) -> Option<DrmClient> {
             }
         }
     }
-    if client.pdev.is_empty() || client.id.is_empty() {
+    if client.id.is_empty() {
         return None;
     }
     if client.regions.is_empty() {
@@ -252,10 +256,12 @@ impl ProcessSampler {
     /// drivers (amdgpu, i915, xe, nouveau and others) publish each client's
     /// engine time and memory in /proc/<pid>/fdinfo, readable for the user's
     /// own processes; NVIDIA's rows come from nvidia-smi instead. A client
-    /// shared between processes counts once, for the first one found.
+    /// shared between processes counts once, for the first one found. A GPU
+    /// that is no PCI device names only its driver: `drivers` has its card.
     pub fn gpu_usage(
         &mut self,
         integrated: &[String],
+        drivers: &HashMap<String, String>,
         nvidia: Vec<NvidiaProcess>,
     ) -> HashMap<String, Vec<Value>> {
         let now = Instant::now();
@@ -295,9 +301,15 @@ impl ProcessSampler {
                     let Some(text) = self.read_small(&path) else {
                         continue;
                     };
-                    let Some(client) = parse_drm_fdinfo(&String::from_utf8_lossy(text)) else {
+                    let Some(mut client) = parse_drm_fdinfo(&String::from_utf8_lossy(text)) else {
                         continue;
                     };
+                    if client.pdev.is_empty() {
+                        let Some(slot) = drivers.get(&client.driver) else {
+                            continue;
+                        };
+                        client.pdev = slot.clone();
+                    }
                     let key = (client.pdev.clone(), client.id.clone());
                     if counters.contains_key(&key) {
                         continue;
@@ -849,6 +861,16 @@ drm-engine-gfx:\t6438199656611 ns\ndrm-engine-compute:\t99404265 ns\n";
             Some(32)
         );
         assert_eq!(parse_mnt_id("pos:\t0\n"), None);
+    }
+
+    #[test]
+    fn a_gpu_that_is_no_pci_device_names_its_driver() {
+        let text = "drm-driver:\taurora\ndrm-client-id:\t23\ndrm-engine-fragment:\t234040941768 ns\n\
+drm-total-system:\t162141888\ndrm-resident-system:\t162141600\n";
+        let client = parse_drm_fdinfo(text).expect("a DRM client");
+        assert_eq!((client.driver.as_str(), client.pdev.as_str()), ("aurora", ""));
+        assert_eq!(client.engines["fragment"].busy, 234040941768);
+        assert_eq!(client_memory(&client, true), 162141600);
     }
 
     #[test]

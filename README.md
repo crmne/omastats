@@ -29,10 +29,15 @@ OmaStats is an independent project and is not affiliated with Bjango.
 | Power   | *(tab only)*                        | Total draw and its history, CPU package and RAPL zones, each GPU, the power supply; charge and health rings, charge history, cycles and peripherals when there is a battery |
 
 Battery and GPU only appear when the hardware exists. A machine with more than
-one GPU gets a readout per card, each tagged in the bar (`NVD`, `AMD`, `INT`);
+one GPU gets a readout per card, each tagged in the bar (`NVD`, `AMD`, `INT`,
+`APL`);
 the Settings page picks which ones appear in the bar. The firmware boot display
 leads, followed by the other cards in PCI address order. The GPU tab always
 shows every detected card, including cards whose telemetry is unavailable.
+On Apple silicon the `aurora` driver reports the GPU's busy time, power, clock
+and memory, and OmaStats works out the load from the busy time. Its memory is the
+machine's own RAM. The driver gives the GPU's temperature in no documented unit,
+so it stays blank, and so does anything a newer chip does not report yet.
 On always-on Intel Xe devices, OmaStats estimates render activity from
 the change in GT0 idle residency between samples and reads the GT0 clock.
 Media engines are separate. Missing counters or temperature sensors stay blank. AMD cards also show their memory clock, which reveals VRAM stuck at full speed
