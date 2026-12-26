@@ -59,7 +59,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ inputs.tag || github.ref_name }}
-      - uses: ruby/setup-ruby@a0102e0972be65f351c307e2d64b9314a57c8073
+      - uses: ruby/setup-ruby@c04864c8440636611d91260c6d4f607989d5d39e # v1.351.0
         with:
           ruby-version: '4.1'
       - name: Install packaging CLI
