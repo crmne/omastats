@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn the_smc_reports_the_whole_machine() {
-        let dir = std::env::temp_dir().join(format!("omastats-smc-power-{}", std::process::id()));
+        let dir = crate::util::test_dir("smc-power");
         let chip = dir.join("hwmon3");
         std::fs::create_dir_all(&chip).unwrap();
         std::fs::write(chip.join("name"), "macsmc_hwmon\n").unwrap();

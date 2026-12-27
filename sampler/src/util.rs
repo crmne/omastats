@@ -399,3 +399,33 @@ mod tests {
         assert!(!is_whole_disk("sda1"));
     }
 }
+
+/// A new private directory for one test. mkdtemp creates it in one step with a
+/// random name, so a path that already exists is never written to or removed.
+#[cfg(test)]
+pub fn test_dir(name: &str) -> std::path::PathBuf {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let template = std::env::temp_dir().join(format!("omastats-{name}-XXXXXX"));
+    let mut path = std::ffi::CString::new(template.as_os_str().as_bytes()).unwrap().into_bytes_with_nul();
+    // SAFETY: `path` is a writable, NUL-terminated buffer that outlives the call.
+    let made = unsafe { libc::mkdtemp(path.as_mut_ptr().cast()) };
+    assert!(!made.is_null(), "mkdtemp: {}", std::io::Error::last_os_error());
+    path.pop();
+    std::ffi::OsString::from_vec(path).into()
+}
+
+#[cfg(test)]
+mod test_dir_tests {
+    use super::test_dir;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn every_test_gets_its_own_private_directory() {
+        let (a, b) = (test_dir("same"), test_dir("same"));
+        assert_ne!(a, b);
+        for dir in [a, b] {
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+            std::fs::remove_dir(dir).unwrap();
+        }
+    }
+}

@@ -437,9 +437,7 @@ mod tests {
 
     #[test]
     fn applesmc_fans_come_from_the_acpi_device() {
-        let smc = std::env::temp_dir().join(format!("omastats-smc-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&smc);
-        std::fs::create_dir_all(&smc).unwrap();
+        let smc = crate::util::test_dir("smc");
         std::fs::write(smc.join("fan1_input"), "4123\n").unwrap();
         std::fs::write(smc.join("fan1_label"), "Leftside").unwrap();
         std::fs::write(smc.join("fan2_input"), "3890\n").unwrap();
@@ -488,8 +486,7 @@ mod tests {
 
     #[test]
     fn a_card_behind_an_external_port_is_external() {
-        let root = std::env::temp_dir().join(format!("omastats-egpu-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::util::test_dir("egpu");
         let port = root.join("pci0000:00/0000:00:07.0");
         let hwmon = port.join("0000:0a:00.0/hwmon/hwmon7");
         std::fs::create_dir_all(&hwmon).unwrap();
@@ -504,9 +501,7 @@ mod tests {
 
     #[test]
     fn applesmc_without_fans_is_not_a_chip() {
-        let smc = std::env::temp_dir().join(format!("omastats-smc-empty-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&smc);
-        std::fs::create_dir_all(&smc).unwrap();
+        let smc = crate::util::test_dir("smc-empty");
         std::fs::write(smc.join("temp1_input"), "45000\n").unwrap();
 
         let chip = applesmc_chip_in(&smc);

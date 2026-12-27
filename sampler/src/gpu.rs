@@ -954,9 +954,7 @@ mod tests {
 
     #[test]
     fn mclk_is_read_by_its_label_only() {
-        let dir = std::env::temp_dir().join(format!("omastats-mclk-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::util::test_dir("mclk");
         std::fs::write(dir.join("freq1_input"), "2400000000\n").unwrap();
         std::fs::write(dir.join("freq1_label"), "sclk\n").unwrap();
         let hwmon = dir.to_string_lossy().to_string();
@@ -986,9 +984,7 @@ mod tests {
         .unwrap();
         assert!(legacy["powerLimit"].is_null());
 
-        let dir = std::env::temp_dir().join(format!("omastats-pcap-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::util::test_dir("pcap");
         std::fs::write(dir.join("power1_cap"), "355000000\n").unwrap();
         let hwmon = dir.to_string_lossy().to_string();
         assert_eq!(GpuSampler::hwmon_power_limit(Some(&hwmon)), Some(355.0));
@@ -996,8 +992,7 @@ mod tests {
     }
 
     fn fake_intel_sampler(name: &str, driver: &str, control: &str, status: &str) -> (std::path::PathBuf, GpuSampler) {
-        let root = std::env::temp_dir().join(format!("omastats-intel-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::util::test_dir(&format!("intel-{name}"));
         let card_dir = root.join("card1");
         let device = card_dir.join("device");
         std::fs::create_dir_all(device.join("power")).unwrap();

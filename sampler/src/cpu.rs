@@ -540,7 +540,7 @@ mod tests {
 
     #[test]
     fn cores_are_counted_per_cluster() {
-        let dir = std::env::temp_dir().join(format!("omastats-cores-{}", std::process::id()));
+        let dir = crate::util::test_dir("cores");
         let cpu = |i: usize, cluster: Option<&str>, core: &str| {
             let topology = dir.join(format!("cpu{i}/topology"));
             std::fs::create_dir_all(&topology).unwrap();
@@ -574,9 +574,7 @@ mod tests {
 
     #[test]
     fn rapl_limit_prefers_pl1_and_skips_unlimited_sentinels() {
-        let dir = std::env::temp_dir().join(format!("omastats-rapl-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::util::test_dir("rapl");
         std::fs::write(dir.join("constraint_0_name"), "long_term\n").unwrap();
         std::fs::write(dir.join("constraint_0_power_limit_uw"), "180000000\n").unwrap();
         std::fs::write(dir.join("constraint_0_max_power_uw"), "65000000\n").unwrap();
@@ -590,8 +588,7 @@ mod tests {
 
     #[test]
     fn rapl_limit_needs_every_package_and_follows_a_changed_cap() {
-        let dir = std::env::temp_dir().join(format!("omastats-rapl-sum-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::util::test_dir("rapl-sum");
         let zone = |name: &str| {
             let zone = dir.join(name);
             std::fs::create_dir_all(&zone).unwrap();

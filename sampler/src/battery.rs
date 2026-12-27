@@ -290,12 +290,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     fn fixture(test: &str) -> PathBuf {
-        let base = std::env::temp_dir().join(format!(
-            "omastats-battery-{test}-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(&base).unwrap();
+        let base = crate::util::test_dir(&format!("battery-{test}"));
         base
     }
 

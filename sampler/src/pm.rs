@@ -210,8 +210,7 @@ mod tests {
 
     /// A fake PCI device for a given driver with runtime PM files and one attribute.
     fn fake_driver_card(driver: &str, name: &str, control: &str, status: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("omastats-pm-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::util::test_dir(&format!("pm-{name}"));
         let device = root.join("0000:3b:00.0");
         std::fs::create_dir_all(device.join("power")).unwrap();
         std::fs::create_dir_all(root.join(driver)).unwrap();
