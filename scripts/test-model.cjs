@@ -949,7 +949,7 @@ test("rate limits grade directions independently and work without a reported lin
 test("disk highlights identify a full volume and use separate disk latency and rate limits", () => {
   const snapshot = { disks: {
     read: 40 * 1048576, write: 6 * 1048576,
-    perDisk: { sda: { latency: 85 }, sdb: { latency: 105 } },
+    perDisk: { sda: { id: "ata-original", latency: 85 }, sdb: { latency: 105 } },
     volumes: [
       { disk: "sda", mount: "/", used: 100, size: 500 },
       { disk: "sdb", mount: "/data", rotational: true, used: 98, size: 100 },
@@ -962,10 +962,20 @@ test("disk highlights identify a full volume and use separate disk latency and r
   let state = model.advanceBarHighlights(null, readings("all", "both"), 0, 5);
   state = model.advanceBarHighlights(state, readings("all", "both"), 5, 5);
   assert.deepEqual(plain(state.signals.map(s => [s.series, s.target, s.level])),
-    [["space", "sda", 0], ["space", "sdb", 2], ["latency", "sda", 2], ["latency", "sdb", 1], ["read", "", 2]]);
+    [["space", "ata-original", 0], ["space", "sdb", 2], ["latency", "ata-original", 2], ["latency", "sdb", 1], ["read", "", 2]]);
   assert.match(model.barHighlightText(state.signals[1]), /\/data used 98%/);
   assert.equal(readings("sdb", "used").length, 1);
   assert.equal(readings("missing", "both").length, 0);
+});
+
+test("disk alerts resolve the original drive across kernel name changes", () => {
+  const snapshot = { disks: { perDisk: {
+    sda: { id: "ata-replacement" }, sdb: { id: "ata-original" }, sdc: {},
+  } } };
+  assert.equal(model.resolveDiskAlert(snapshot, "ata-original"), "sdb");
+  assert.equal(model.resolveDiskAlert(snapshot, "ata-unplugged"), "");
+  assert.equal(model.resolveDiskAlert(snapshot, "sda"), "");
+  assert.equal(model.resolveDiskAlert(snapshot, "sdc"), "sdc");
 });
 
 test("highlight settings default to off and invalid threshold overrides fall back safely", () => {

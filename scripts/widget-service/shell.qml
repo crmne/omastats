@@ -5,6 +5,7 @@ import Quickshell
 import qs.Ui
 import qs.services
 import "plugin" as Plugin
+import "plugin/ui" as PluginUi
 import "plugin/Model.js" as Model
 
 ShellRoot {
@@ -26,7 +27,8 @@ ShellRoot {
   function sample() {
     shell.decoy.snapshot = {
       t: ++shell.sampleTime, interval: 1, cpu: { total: 98 },
-      disks: { read: 1048576, write: 2048, perDisk: { sda: {}, sdb: {} },
+      battery: { present: true, percent: 10 },
+      disks: { read: 1048576, write: 2048, perDisk: { sda: { id: "ata-original" }, sdb: {} },
         volumes: [{ disk: "sda", mount: "/", used: 42, size: 100 }] }
     }
   }
@@ -81,6 +83,22 @@ ShellRoot {
       height: 26
       Plugin.OmaStatsWidget { id: widget; bar: replacementBar }
       Plugin.OmaStatsWidget { id: second; bar: secondBar }
+      PluginUi.BarReadout {
+        id: horizontalBattery
+        bar: replacementBar
+        service: shell.decoy
+        module: "battery"
+        mode: "text"
+        labelMode: "icon"
+      }
+      PluginUi.BarReadout {
+        id: verticalBattery
+        bar: builtInBar
+        service: shell.decoy
+        module: "battery"
+        mode: "text"
+        labelMode: "icon"
+      }
       Loader {
         id: builtIn
         active: false
@@ -143,23 +161,42 @@ ShellRoot {
         var rates = shell.findItem(pill, item => item.text === "1.0M\n2K" && item.lineCount === 2)
         return rates && rates.visible
       },
-      then: function() { builtIn.item.onBarButton("disks", Qt.LeftButton, "sda") } },
+      then: function() { builtIn.item.onBarButton("disks", Qt.LeftButton, "ata-original") } },
     { name: "clicking the previous disk target selects it again after a manual selection",
       ok: function() {
         var page = shell.findItem(builtIn.item, item => item.picked !== undefined)
         if (!page || page.selected !== "sda") return false
         page.select("sdb")
         if (page.selected !== "sdb") return false
-        builtIn.item.onBarButton("disks", Qt.LeftButton, "sda")
+        builtIn.item.onBarButton("disks", Qt.LeftButton, "ata-original")
         return builtIn.item.opened && page.selected === "sda"
       },
       then: function() {} },
     { name: "clicking the displayed disk closes the panel",
       ok: function() {
-        builtIn.item.onBarButton("disks", Qt.LeftButton, "sda")
+        builtIn.item.onBarButton("disks", Qt.LeftButton, "ata-original")
         return !builtIn.item.opened
       },
+      then: function() { builtIn.item.onBarButton("disks", Qt.LeftButton, "ata-original") } },
+    { name: "unplugging a highlighted drive returns to All disks",
+      ok: function() {
+        var page = shell.findItem(builtIn.item, item => item.picked !== undefined)
+        if (!page || page.selected !== "sda") return false
+        shell.decoy.snapshot = { disks: { read: 12345, perDisk: { sdb: {} } } }
+        return page.selected === "all" && page.readRate === 12345 && builtIn.item.requestedDisk === ""
+      },
       then: function() {
+        // A different drive can inherit the old kernel name.
+        shell.decoy.snapshot = { battery: { present: true, percent: 10 },
+          disks: { perDisk: { sda: { id: "ata-replacement" } } } }
+      } },
+    { name: "the replacement drive stays unselected",
+      ok: function() {
+        var page = shell.findItem(builtIn.item, item => item.picked !== undefined)
+        return page && page.selected === "all"
+      },
+      then: function() {
+        builtIn.item.close()
         builtIn.item.settings = { modules: "sensors" }
         builtIn.item.showTab("settings")
         builtIn.item.open()
@@ -170,6 +207,14 @@ ShellRoot {
         if (!row) return false
         var look = shell.findItem(row, item => item.label === "Look")
         return look && look.visible && look.options.map(option => option.label).join(",") === "Pill,Figure"
+      },
+      then: function() {} },
+    { name: "battery Figure icons show 10 percent on both bar orientations",
+      ok: function() {
+        function chargeIcon(item) { return item.visible && item.stat === "battery" }
+        var horizontal = shell.findItem(horizontalBattery, chargeIcon)
+        var vertical = shell.findItem(verticalBattery, chargeIcon)
+        return horizontal && vertical && horizontal.level === 0.1 && vertical.level === 0.1
       },
       then: function() {} }
   ]

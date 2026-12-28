@@ -19,7 +19,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 SHELL = Path(os.environ.get("OMARCHY_PATH", "/usr/share/omarchy")) / "shell"
-CHECKS = 14
+CHECKS = 17
 TIMEOUT = 90
 # Offscreen Qt has no layer shell. Expose loaded pages through this stub.
 KEYBOARD_PANEL = """import QtQuick

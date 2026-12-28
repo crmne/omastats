@@ -472,6 +472,7 @@ WidgetButton {
     ModuleIcon {
       visible: !root.pillMode && !root.meterMode && root.module !== "sensors" && root.labelMode === "icon"
       stat: root.moduleIconStat
+      level: root.module === "battery" ? root.ringValue : 1
       color: root.labelColor
       inkHeight: Math.max(9, Style.bar.iconSize)
       anchors.verticalCenter: parent.verticalCenter
@@ -753,6 +754,7 @@ WidgetButton {
 
     ModuleIcon {
       stat: root.moduleIconStat
+      level: root.module === "battery" ? root.ringValue : 1
       color: root.labelColor
       inkHeight: Math.max(9, Style.bar.iconSize)
     }

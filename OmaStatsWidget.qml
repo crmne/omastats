@@ -280,15 +280,24 @@ Panel {
 
   property string requestedDisk: ""
 
+  Connections {
+    target: root.service
+    function onSnapshotChanged() {
+      if (root.requestedDisk && !Model.resolveDiskAlert(root.service.snapshot, root.requestedDisk))
+        root.requestedDisk = ""
+    }
+  }
+
   function onBarButton(id, button, diskTarget) {
     if (button === Qt.LeftButton) {
-      if (id === "disks" && diskTarget && panelTabs.indexOf("disks") !== -1) {
+      var diskName = diskTarget ? (service ? Model.resolveDiskAlert(service.snapshot, diskTarget) : diskTarget) : ""
+      if (id === "disks" && diskName && panelTabs.indexOf("disks") !== -1) {
         if (opened && currentTab === "disks") {
           var page = pageLoader.item
-          if (!page || page.selected !== diskTarget) {
+          if (!page || page.selected !== diskName) {
             requestedDisk = diskTarget
-            // Selecting a disk in the page can leave the request unchanged.
-            if (page) page.picked = diskTarget
+            // Follow the request again if the user picked a disk in the page.
+            if (page) page.picked = ""
             resetScroll()
             return
           }

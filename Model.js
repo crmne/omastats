@@ -431,6 +431,14 @@ function resolveDisk(snapshot, value) {
   return perDisk[saved] ? saved : ""
 }
 
+// An alert targets the reported identity. A recycled kernel name must
+// not match a drive that now reports a different identity.
+function resolveDiskAlert(snapshot, target) {
+  if (!target) return ""
+  var name = resolveDisk(snapshot, target)
+  return name && diskId(snapshot, name) === target ? name : ""
+}
+
 // The id to save for a disk setting. A disk that is not attached keeps its
 // saved value, so unplugging a drive never loses its readout.
 function stableDiskId(snapshot, value) {
@@ -569,7 +577,7 @@ function barHighlightSignals(module, snapshot, settings, disk, diskShow) {
       localVolumes.forEach(function(volume) {
         if (volume.mount && volume.size > 0 && valid(volume.used))
           add("space:" + diskId(snapshot, volume.disk) + ":" + volume.mount, "space", volume.mount + " used", 100 * volume.used / volume.size,
-            spaceLimits, "percent", volumeKey(volume))
+            spaceLimits, "percent", drives[volume.disk] ? diskId(snapshot, volume.disk) : "")
       })
     }
     if (diskShow !== "used") {
@@ -581,14 +589,14 @@ function barHighlightSignals(module, snapshot, settings, disk, diskShow) {
         // An idle drive has no request to time.
         var latency = drive.latency == null && drive.busy === 0 ? 0 : drive.latency
         add("latency:" + diskId(snapshot, name), "latency", name + " request latency", latency,
-          [warning, warning * 4], "latency", name)
+          [warning, warning * 4], "latency", diskId(snapshot, name))
       })
       var source = disk === "all" ? disks : drives[disk]
       var readLimit = limits("diskReadHighlight"), writeLimit = limits("diskWriteHighlight")
       var prefix = disk === "all" ? "Disk" : disk
-      var target = disk === "all" ? "" : disk
-      if (source && readLimit > 0) rate("read:" + disk, "read", prefix + " read", source.read, readLimit, target)
-      if (source && writeLimit > 0) rate("write:" + disk, "write", prefix + " write", source.write, writeLimit, target)
+      var target = disk === "all" ? "" : diskId(snapshot, disk)
+      if (source && readLimit > 0) rate("read:" + (target || disk), "read", prefix + " read", source.read, readLimit, target)
+      if (source && writeLimit > 0) rate("write:" + (target || disk), "write", prefix + " write", source.write, writeLimit, target)
     }
   }
   return signals

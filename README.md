@@ -280,6 +280,7 @@ highlights check each mounted volume in the readout, so a nearly full volume
 can stand out even when the combined percentage is low. Click a highlighted
 disk readout to open the affected drive when it can be identified. If the
 Disks tab already shows that drive, clicking the readout closes the panel.
+If the highlighted drive is unplugged, the panel returns to its configured disk view.
 Disk speed readouts highlight sustained latency. **Customize thresholds**
 also lets you set separate download, upload, read and write rate limits in MiB/s. A custom
 rate sets the critical limit, with warning at 80% of that rate. If the

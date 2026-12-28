@@ -34,13 +34,12 @@ Column {
   readonly property real pressureFull: Model.num(disks.pressureFull)
   readonly property bool hasPressure: disks.pressureSome !== undefined && disks.pressureSome !== null
 
-  // The drive the page follows: one clicked here, else the Settings choice.
-  // A click lasts while the panel stays open.
+  // Follow a manual selection, then the highlighted drive, then Settings.
   property string picked: ""
   readonly property string requestedDisk: host ? host.requestedDisk || "" : ""
-  onRequestedDiskChanged: picked = requestedDisk
-  readonly property string source: Model.resolveDisk(snap, Model.settingValue(settings, "disksSource"))
-  readonly property string selected: picked !== "" ? picked : source
+  onRequestedDiskChanged: if (requestedDisk) picked = ""
+  readonly property string source: Model.resolveDisk(snap, Model.settingValue(settings, "disksSource")) || "all"
+  readonly property string selected: picked || Model.resolveDiskAlert(snap, requestedDisk) || source
   readonly property bool singleDisk: selected !== "all" && !!perDisk[selected]
   readonly property var selectedVolume: {
     if (selected === "all") return null
