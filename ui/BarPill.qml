@@ -25,10 +25,10 @@ Item {
   readonly property real pillHeight: Math.max(Style.space(16), barSize - Style.space(6))
   readonly property real padX: root.vertical ? Style.space(1) : Style.space(7)
   readonly property real padY: Style.space(3)
-  readonly property real gap: Style.space(4)
-  // Iconless pills (network rates) use the caption size so both directions fit
-  // in a capsule the same height as the rest of the bar.
-  readonly property real valueSize: root.stat === "" ? Style.font.caption : Style.font.body
+  // The disk drawing leaves more empty space on either side of its live area,
+  // so tighten its gap to sit as close to the figure as the other icons.
+  readonly property real gap: root.stat === "disk" ? Style.space(1) : Style.space(4)
+  readonly property real valueSize: Style.font.body
 
   TextMetrics {
     id: actual
