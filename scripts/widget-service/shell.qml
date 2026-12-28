@@ -196,6 +196,34 @@ ShellRoot {
         return page && page.selected === "all"
       },
       then: function() {
+        shell.decoy.snapshot = { t: ++shell.sampleTime, interval: 1,
+          battery: { present: true, percent: 10 },
+          disks: { read: 100, write: 100,
+            perDisk: { sda: { id: "ata-replacement", idStable: true, diskseq: 10 },
+                       sdb: { id: "ata-second", idStable: true, diskseq: 11 } },
+            volumes: [{ disk: "sdb", key: "sdb", mount: "/data", used: 10, size: 100 }] } }
+      } },
+    { name: "a manual disk choice survives while its volume is present",
+      ok: function() {
+        var page = shell.findItem(builtIn.item, item => item.picked !== undefined)
+        if (!page || !builtIn.item.opened) return false
+        page.select("sdb")
+        return page.selected === "sdb" && page.picked === "sdb" && page.pickedIdentity === "id:ata-second"
+      },
+      then: function() {
+        shell.decoy.snapshot = { t: ++shell.sampleTime, interval: 1,
+          battery: { present: true, percent: 10 },
+          disks: { read: 100, write: 100,
+            perDisk: { sda: { id: "ata-replacement", idStable: true, diskseq: 10 },
+                       sdb: { id: "ata-second-new", idStable: true, diskseq: 12 } },
+            volumes: [{ disk: "sdb", key: "sdb", mount: "/data", used: 10, size: 100 }] } }
+      } },
+    { name: "a replacement drive does not inherit a manual disk choice",
+      ok: function() {
+        var page = shell.findItem(builtIn.item, item => item.picked !== undefined)
+        return page && page.picked === "" && page.selected === "all"
+      },
+      then: function() {
         builtIn.item.close()
         builtIn.item.settings = { modules: "sensors" }
         builtIn.item.showTab("settings")

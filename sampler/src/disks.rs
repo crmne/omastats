@@ -89,6 +89,8 @@ struct MountEntry {
 pub struct DiskSampler {
     prev: HashMap<String, Counters>,
     ids: HashMap<String, String>,
+    /// Kernel name -> /sys/block/<name>/diskseq, when the kernel exposes it.
+    disk_seqs: HashMap<String, Option<i64>>,
     volumes: Vec<Volume>,
     volumes_stamp: f64,
     drive_temps: HashMap<String, String>,
@@ -514,6 +516,7 @@ impl DiskSampler {
         let mut sampler = Self {
             prev: HashMap::new(),
             ids: HashMap::new(),
+            disk_seqs: HashMap::new(),
             volumes: Vec::new(),
             volumes_stamp: 0.0,
             drive_temps: HashMap::new(),
@@ -734,10 +737,6 @@ impl DiskSampler {
     }
 
     pub fn sample(&mut self, elapsed: f64, now: f64) -> Value {
-        if now - self.volumes_stamp > 10.0 {
-            self.volumes = self.scan_volumes();
-            self.volumes_stamp = now;
-        }
         let mut current: HashMap<String, Counters> = HashMap::new();
         for line in read_text("/proc/diskstats").unwrap_or_default().lines() {
             let parts: Vec<&str> = line.split_whitespace().collect();
@@ -753,10 +752,25 @@ impl DiskSampler {
             }
             current.insert(name.to_string(), parse_diskstats(&parts));
         }
+        let seqs: HashMap<String, Option<i64>> = current
+            .keys()
+            .map(|name| {
+                (
+                    name.clone(),
+                    read_i64(format!("/sys/block/{name}/diskseq")),
+                )
+            })
+            .collect();
 
-        // Disks come and go with hotplug; look their identities up again then.
-        if current.len() != self.prev.len() || current.keys().any(|k| !self.prev.contains_key(k)) {
+        // Disks come and go with hotplug, including a replacement that gets
+        // the same kernel name. Refresh identities and volumes together so a
+        // snapshot never pairs a new drive with the old volume cache.
+        let disks_changed = disk_set_changed(&self.prev, &current, &self.disk_seqs, &seqs);
+        let refresh_volumes = disks_changed || now - self.volumes_stamp > 10.0;
+        if refresh_volumes {
             self.ids = scan_disk_ids();
+            self.volumes = self.scan_volumes();
+            self.volumes_stamp = now;
         }
 
         let mut per_disk = Map::new();
@@ -788,6 +802,8 @@ impl DiskSampler {
                 name.clone(),
                 json!({
                     "id": id,
+                    "idStable": self.ids.contains_key(name),
+                    "diskseq": seqs.get(name).copied().flatten(),
                     "read": read_rate,
                     "write": write_rate,
                     "temp": temp,
@@ -800,6 +816,7 @@ impl DiskSampler {
             total_write += write_rate;
         }
         self.prev = current;
+        self.disk_seqs = seqs;
 
         let volumes: Vec<Value> = self
             .volumes
@@ -879,9 +896,39 @@ impl DiskLoad {
     }
 }
 
+/// Whether the attached disks changed since the previous sample. A
+/// same-name replacement still gets a new gendisk sequence number.
+fn disk_set_changed(
+    previous: &HashMap<String, Counters>,
+    current: &HashMap<String, Counters>,
+    previous_seqs: &HashMap<String, Option<i64>>,
+    seqs: &HashMap<String, Option<i64>>,
+) -> bool {
+    current.len() != previous.len()
+        || current.keys().any(|key| !previous.contains_key(key))
+        || seqs != previous_seqs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_name_disk_replacements_change_the_disk_sequence() {
+        let previous = HashMap::from([("sda".to_string(), Counters::default())]);
+        let current = previous.clone();
+        let before = HashMap::from([("sda".to_string(), Some(4))]);
+        let same = before.clone();
+        let replaced = HashMap::from([("sda".to_string(), Some(5))]);
+        assert!(!disk_set_changed(&previous, &current, &before, &same));
+        assert!(disk_set_changed(&previous, &current, &before, &replaced));
+        assert!(disk_set_changed(
+            &previous,
+            &HashMap::new(),
+            &before,
+            &HashMap::new()
+        ));
+    }
 
     #[test]
     fn datasets_share_their_pool_and_snapshots_have_none() {

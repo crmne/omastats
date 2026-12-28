@@ -36,8 +36,16 @@ Column {
 
   // Follow a manual selection, then the highlighted drive, then Settings.
   property string picked: ""
+  property string pickedIdentity: ""
   readonly property string requestedDisk: host ? host.requestedDisk || "" : ""
-  onRequestedDiskChanged: if (requestedDisk) picked = ""
+  onRequestedDiskChanged: if (requestedDisk) { picked = ""; pickedIdentity = "" }
+  onSnapChanged: {
+    if (picked && picked !== "all"
+        && (!pickedIdentity || pickedIdentity !== Model.volumeSelectionIdentity(snap, picked))) {
+      picked = ""
+      pickedIdentity = ""
+    }
+  }
   readonly property string source: Model.resolveDisk(snap, Model.settingValue(settings, "disksSource")) || "all"
   readonly property string selected: picked || Model.resolveDiskAlert(snap, requestedDisk) || source
   readonly property bool singleDisk: selected !== "all" && !!perDisk[selected]
@@ -67,6 +75,7 @@ Column {
 
   function select(key) {
     picked = selected === key ? "all" : key
+    pickedIdentity = picked === "all" ? "" : Model.volumeSelectionIdentity(snap, picked)
   }
 
   function openVolume(mount) {

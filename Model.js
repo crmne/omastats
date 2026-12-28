@@ -431,12 +431,66 @@ function resolveDisk(snapshot, value) {
   return perDisk[saved] ? saved : ""
 }
 
-// An alert targets the reported identity. A recycled kernel name must
-// not match a drive that now reports a different identity.
+// The by-id identity of a drive, or "" when the sampler only reports its
+// kernel name. Kernel-name fallbacks stay usable for settings and readouts,
+// but a replacement drive can reuse the same name.
+function persistentDiskId(snapshot, name) {
+  var perDisk = (((snapshot || {}).disks || {}).perDisk) || {}
+  var entry = perDisk[name]
+  if (!entry || !entry.id) return ""
+  if (typeof entry.idStable === "boolean") return entry.idStable ? String(entry.id) : ""
+  var id = String(entry.id)
+  return id && id !== String(name || "") ? id : ""
+}
+
+// An alert targets a persistent identity. A kernel name, or a recycled name
+// on a replacement drive, must not match another drive.
 function resolveDiskAlert(snapshot, target) {
   if (!target) return ""
   var name = resolveDisk(snapshot, target)
-  return name && diskId(snapshot, name) === target ? name : ""
+  return name && persistentDiskId(snapshot, name) === String(target) ? name : ""
+}
+
+// The internal key sustained-highlight state is kept under. Unidentified
+// drives use the gendisk sequence number, so a replacement gets a new key.
+function diskHighlightKey(snapshot, name) {
+  var disk = String(name || "")
+  var persistent = persistentDiskId(snapshot, disk)
+  if (persistent) return persistent
+  var perDisk = (((snapshot || {}).disks || {}).perDisk) || {}
+  var entry = perDisk[disk]
+  var seq = entry && entry.diskseq !== undefined && entry.diskseq !== null ? String(entry.diskseq) : ""
+  return "kernel:" + disk + (seq ? "@" + seq : "?")
+}
+
+// Without a persistent id or a disk sequence, two drives with the same
+// kernel name cannot be told apart, so their highlights must not persist.
+function diskHighlightRetain(snapshot, name) {
+  if (persistentDiskId(snapshot, name)) return true
+  var perDisk = (((snapshot || {}).disks || {}).perDisk) || {}
+  var entry = perDisk[name]
+  return !!(entry && entry.diskseq !== undefined && entry.diskseq !== null)
+}
+
+// The identity a manually chosen volume still points at. A local volume is
+// checked through its drive's persistent id or gendisk sequence; a network
+// share through its source. "" means the volume is no longer present.
+function volumeSelectionIdentity(snapshot, key) {
+  var disks = (snapshot || {}).disks || {}
+  var volumes = Array.isArray(disks.volumes) ? disks.volumes : []
+  for (var i = 0; i < volumes.length; i++) {
+    var volume = volumes[i]
+    if (volumeKey(volume) !== String(key || "")) continue
+    if (!volume.disk) return "volume:" + String(key || "")
+    var perDisk = disks.perDisk || {}
+    var entry = perDisk[volume.disk]
+    if (!entry) return ""
+    var persistent = persistentDiskId(snapshot, volume.disk)
+    if (persistent) return "id:" + persistent
+    var seq = entry.diskseq !== undefined && entry.diskseq !== null ? String(entry.diskseq) : ""
+    return seq ? "kernel:" + volume.disk + "@" + seq : "name:" + volume.disk
+  }
+  return ""
 }
 
 // The id to save for a disk setting. A disk that is not attached keeps its
@@ -529,13 +583,13 @@ function barHighlightSignals(module, snapshot, settings, disk, diskShow) {
     var value = highlightLimits(settings, key)
     return value === null ? highlightLimits({}, key) : value
   }
-  function add(id, series, label, value, band, format, target) {
+  function add(id, series, label, value, band, format, target, retain) {
     if (!valid(value)) return
-    signals.push({ id: id, series: series, label: label, value: value, limits: band, format: format, target: target || "" })
+    signals.push({ id: id, series: series, label: label, value: value, limits: band, format: format, target: target || "", retain: retain !== false })
   }
-  function rate(id, series, label, value, critical, target) {
+  function rate(id, series, label, value, critical, target, retain) {
     var bytes = critical * 1048576
-    add(id, series, label, value, [bytes * 0.8, bytes], "rate", target)
+    add(id, series, label, value, [bytes * 0.8, bytes], "rate", target, retain)
   }
 
   if (module === "cpu") {
@@ -575,9 +629,13 @@ function barHighlightSignals(module, snapshot, settings, disk, diskShow) {
     if (diskShow !== "speed") {
       var spaceLimits = limits("diskSpaceHighlight")
       localVolumes.forEach(function(volume) {
-        if (volume.mount && volume.size > 0 && valid(volume.used))
-          add("space:" + diskId(snapshot, volume.disk) + ":" + volume.mount, "space", volume.mount + " used", 100 * volume.used / volume.size,
-            spaceLimits, "percent", drives[volume.disk] ? diskId(snapshot, volume.disk) : "")
+        if (volume.mount && volume.size > 0 && valid(volume.used)) {
+          var key = volume.disk ? diskHighlightKey(snapshot, volume.disk) : ""
+          var target = volume.disk && drives[volume.disk] ? persistentDiskId(snapshot, volume.disk) : ""
+          var retain = !volume.disk || !drives[volume.disk] || diskHighlightRetain(snapshot, volume.disk)
+          add("space:" + key + ":" + volume.mount, "space", volume.mount + " used", 100 * volume.used / volume.size,
+            spaceLimits, "percent", target, retain)
+        }
       })
     }
     if (diskShow !== "used") {
@@ -588,15 +646,17 @@ function barHighlightSignals(module, snapshot, settings, disk, diskShow) {
         var warning = rotational ? 100 : 20
         // An idle drive has no request to time.
         var latency = drive.latency == null && drive.busy === 0 ? 0 : drive.latency
-        add("latency:" + diskId(snapshot, name), "latency", name + " request latency", latency,
-          [warning, warning * 4], "latency", diskId(snapshot, name))
+        add("latency:" + diskHighlightKey(snapshot, name), "latency", name + " request latency", latency,
+          [warning, warning * 4], "latency", persistentDiskId(snapshot, name), diskHighlightRetain(snapshot, name))
       })
       var source = disk === "all" ? disks : drives[disk]
       var readLimit = limits("diskReadHighlight"), writeLimit = limits("diskWriteHighlight")
       var prefix = disk === "all" ? "Disk" : disk
-      var target = disk === "all" ? "" : diskId(snapshot, disk)
-      if (source && readLimit > 0) rate("read:" + (target || disk), "read", prefix + " read", source.read, readLimit, target)
-      if (source && writeLimit > 0) rate("write:" + (target || disk), "write", prefix + " write", source.write, writeLimit, target)
+      var key = disk === "all" ? "all" : diskHighlightKey(snapshot, disk)
+      var target = disk === "all" ? "" : persistentDiskId(snapshot, disk)
+      var retain = disk === "all" || diskHighlightRetain(snapshot, disk)
+      if (source && readLimit > 0) rate("read:" + key, "read", prefix + " read", source.read, readLimit, target, retain)
+      if (source && writeLimit > 0) rate("write:" + key, "write", prefix + " write", source.write, writeLimit, target, retain)
     }
   }
   return signals
@@ -609,7 +669,7 @@ function advanceBarHighlights(previous, signals, now, interval) {
   var gap = previous ? now - previous.time : 0
   var prior = previous && gap >= 0 && gap <= Math.max(0.5, interval * 2.5) ? previous.signals : []
   var next = signals.map(function(signal) {
-    var old = prior.find(function(item) {
+    var old = signal.retain === false ? null : prior.find(function(item) {
       return item.id === signal.id && item.format === signal.format
         && item.limits[0] === signal.limits[0] && item.limits[1] === signal.limits[1]
     })
@@ -1687,6 +1747,10 @@ var FIX_SCRIPTS = {
       + 'echo "Mount the FAT drive $2 without flush from now on, so small writes are fast."\n'
       + 'echo "This adds a section for it to $conf, then unmounts and mounts it again."\n'
       + 'echo "Let any copy to it finish first. Afterwards, always eject it before unplugging."\n'
+      + 'if [ ! -e "/dev/disk/by-uuid/$1" ] || [ ! -e "$2" ] || [ "$(readlink -f "/dev/disk/by-uuid/$1")" != "$(readlink -f "$2")" ]; then\n'
+      + '  echo "The volume changed; nothing was changed."\n'
+      + '  exit 1\n'
+      + 'fi\n'
       + 'confirm || exit 1\n'
       + 'if ! grep -qsF "[/dev/disk/by-uuid/$1]" "$conf"; then\n'
       + '  printf \'\\n# Added by OmaStats: mount this FAT drive without flush.\\n[/dev/disk/by-uuid/%s]\\nvfat_defaults=uid=$UID,gid=$GID,shortname=mixed,utf8=1,showexec\\n\' "$1" | sudo tee -a "$conf" >/dev/null || exit 1\n'

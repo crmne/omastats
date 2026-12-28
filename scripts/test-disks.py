@@ -140,6 +140,44 @@ class DiskTests(unittest.TestCase):
         for bad in ("", "root; rm -rf /", "$(id)", "/dev/../etc"):
             self.assertFalse(plain(bad), bad)
 
+    def test_same_name_replacement_refreshes_identities_and_volumes_together(self):
+        calls = []
+        line = "8 0 sda 100 0 800 50 200 0 1600 450 3 900 2000 10 0 0 0 4 10\n"
+
+        def read_text(path, default=""):
+            return line if path == "/proc/diskstats" else default
+
+        def read_int(path, default=None):
+            if path == "/sys/block/sda/size":
+                return 1 << 20
+            if path == "/sys/block/sda/diskseq":
+                return 5
+            return default
+
+        sampler = NAMESPACE["DiskSampler"].__new__(NAMESPACE["DiskSampler"])
+        sampler.prev = {"sda": (800, 1600, 314, 510, 900, 2000)}
+        sampler.ids = {"sda": "ata-old"}
+        sampler.diskseqs = {"sda": 4}
+        sampler.volumes_cache = [{"mount": "/old", "disk": "sda", "key": "sda"}]
+        sampler.volumes_stamp = 90.0
+        sampler.drive_temps = {}
+        sampler._volumes = lambda: (calls.append("volumes") or [{"mount": "/new", "disk": "sda", "key": "sda"}])
+        with patch.dict(NAMESPACE, {
+            "read_text": read_text,
+            "read_int": read_int,
+            "scan_disk_ids": lambda: (calls.append("ids") or {"sda": "ata-new"}),
+            "read_pressure": lambda resource: (0.0, 0.0),
+        }):
+            sample = sampler.sample(1.0, 100.0)
+            self.assertEqual(calls, ["ids", "volumes"])
+            self.assertEqual(sample["perDisk"]["sda"]["id"], "ata-new")
+            self.assertTrue(sample["perDisk"]["sda"]["idStable"])
+            self.assertEqual(sample["perDisk"]["sda"]["diskseq"], 5)
+            self.assertEqual([v["mount"] for v in sample["volumes"]], ["/new"])
+            calls.clear()
+            sampler.sample(1.0, 101.0)
+            self.assertEqual(calls, [])
+
     def test_network_mounts_are_listed_without_a_drive(self):
         mounts = "90 30 0:61 / /mnt/nuc/music rw - cifs //nuc.local/Music rw\n"
         sampler = NAMESPACE["DiskSampler"].__new__(NAMESPACE["DiskSampler"])

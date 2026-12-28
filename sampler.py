@@ -1629,6 +1629,7 @@ class DiskSampler:
     def __init__(self) -> None:
         self.prev: dict[str, tuple[int, int, int, int, int, int]] = {}
         self.ids: dict[str, str] = {}
+        self.diskseqs: dict[str, int | None] = {}
         # Mount id -> the key of the drive it lives on.
         self.mount_keys: dict[int, str] = {}
         self.volumes_cache: list[dict] = []
@@ -1794,9 +1795,6 @@ class DiskSampler:
         return result
 
     def sample(self, elapsed: float, now: float) -> dict:
-        if now - self.volumes_stamp > 10:
-            self.volumes_cache = self._volumes()
-            self.volumes_stamp = now
         current: dict[str, tuple[int, int, int, int, int, int]] = {}
         for line in read_text("/proc/diskstats").splitlines():
             parts = line.split()
@@ -1808,9 +1806,15 @@ class DiskSampler:
             if (read_int(f"/sys/block/{name}/size", 0) or 0) <= 0:
                 continue
             current[name] = parse_diskstats(parts)
-        # Disks come and go with hotplug; look their identities up again then.
-        if current.keys() != self.prev.keys():
+        seqs = {name: read_int(f"/sys/block/{name}/diskseq") for name in current}
+        # Disks come and go with hotplug, including a replacement that gets
+        # the same kernel name. Refresh identities and volumes together so a
+        # snapshot never pairs a new drive with the old volume cache.
+        disks_changed = current.keys() != self.prev.keys() or seqs != self.diskseqs
+        if disks_changed or now - self.volumes_stamp > 10:
             self.ids = scan_disk_ids()
+            self.volumes_cache = self._volumes()
+            self.volumes_stamp = now
         per_disk: dict[str, dict] = {}
         total_read = 0.0
         total_write = 0.0
@@ -1823,6 +1827,8 @@ class DiskSampler:
             load = disk_load(prev, counters, elapsed) if prev else {"latency": None, "queue": None, "busy": None}
             per_disk[name] = {
                 "id": self.ids.get(name, name),
+                "idStable": name in self.ids,
+                "diskseq": seqs.get(name),
                 "read": read_rate,
                 "write": write_rate,
                 "temp": round(temp / 1000, 1) if temp else None,
@@ -1831,6 +1837,7 @@ class DiskSampler:
             total_read += read_rate
             total_write += write_rate
         self.prev = current
+        self.diskseqs = seqs
         volumes = []
         for volume in self.volumes_cache:
             entry = dict(volume)

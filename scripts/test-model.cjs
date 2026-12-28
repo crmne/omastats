@@ -539,8 +539,10 @@ test("fix buttons run a known script with plain names as separate arguments", ()
   assert.equal(model.fixCommand({ fix: "allow-discards", args: [] }), null);
   assert.equal(model.fixCommand({ fix: "rm-everything", args: [] }), null);
   assert.equal(model.fixCommand({ id: "fat-flush", fix: null, args: [] }), null);
-  assert.deepEqual(plain(model.fixCommand({ fix: "udisks-no-flush", args: ["ABCD-1234", "/dev/sdd1"] })).slice(4),
-    ["omastats-fix", "ABCD-1234", "/dev/sdd1"]);
+  const udisks = plain(model.fixCommand({ fix: "udisks-no-flush", args: ["ABCD-1234", "/dev/sdd1"] }));
+  assert.deepEqual(udisks.slice(4), ["omastats-fix", "ABCD-1234", "/dev/sdd1"]);
+  assert.match(udisks[3], /readlink -f "\/dev\/disk\/by-uuid\/\$1"/);
+  assert.ok(udisks[3].indexOf("The volume changed") < udisks[3].indexOf("confirm || exit 1"));
   for (const id of ["trim-blocked", "trim-off", "fat-flush"]) assert.ok(model.checkText({ id }).title);
 });
 
@@ -949,7 +951,10 @@ test("rate limits grade directions independently and work without a reported lin
 test("disk highlights identify a full volume and use separate disk latency and rate limits", () => {
   const snapshot = { disks: {
     read: 40 * 1048576, write: 6 * 1048576,
-    perDisk: { sda: { id: "ata-original", latency: 85 }, sdb: { latency: 105 } },
+    perDisk: {
+      sda: { id: "ata-original", latency: 85 },
+      sdb: { id: "ata-data", latency: 105 },
+    },
     volumes: [
       { disk: "sda", mount: "/", used: 100, size: 500 },
       { disk: "sdb", mount: "/data", rotational: true, used: 98, size: 100 },
@@ -962,7 +967,7 @@ test("disk highlights identify a full volume and use separate disk latency and r
   let state = model.advanceBarHighlights(null, readings("all", "both"), 0, 5);
   state = model.advanceBarHighlights(state, readings("all", "both"), 5, 5);
   assert.deepEqual(plain(state.signals.map(s => [s.series, s.target, s.level])),
-    [["space", "ata-original", 0], ["space", "sdb", 2], ["latency", "ata-original", 2], ["latency", "sdb", 1], ["read", "", 2]]);
+    [["space", "ata-original", 0], ["space", "ata-data", 2], ["latency", "ata-original", 2], ["latency", "ata-data", 1], ["read", "", 2]]);
   assert.match(model.barHighlightText(state.signals[1]), /\/data used 98%/);
   assert.equal(readings("sdb", "used").length, 1);
   assert.equal(readings("missing", "both").length, 0);
@@ -970,12 +975,66 @@ test("disk highlights identify a full volume and use separate disk latency and r
 
 test("disk alerts resolve the original drive across kernel name changes", () => {
   const snapshot = { disks: { perDisk: {
-    sda: { id: "ata-replacement" }, sdb: { id: "ata-original" }, sdc: {},
+    sda: { id: "ata-replacement", idStable: true },
+    sdb: { id: "ata-original", idStable: true },
+    sdc: {},
+    sdd: { id: "ata-fake", idStable: false, diskseq: 8 },
   } } };
   assert.equal(model.resolveDiskAlert(snapshot, "ata-original"), "sdb");
   assert.equal(model.resolveDiskAlert(snapshot, "ata-unplugged"), "");
   assert.equal(model.resolveDiskAlert(snapshot, "sda"), "");
-  assert.equal(model.resolveDiskAlert(snapshot, "sdc"), "sdc");
+  assert.equal(model.resolveDiskAlert(snapshot, "sdc"), "");
+  assert.equal(model.resolveDiskAlert(snapshot, "sdd"), "");
+  assert.equal(model.persistentDiskId(snapshot, "sda"), "ata-replacement");
+  assert.equal(model.persistentDiskId(snapshot, "sdc"), "");
+  assert.equal(model.persistentDiskId(snapshot, "sdd"), "");
+});
+
+test("unidentified drives keep highlight state and targets off reused kernel names", () => {
+  const snapshot = { disks: {
+    perDisk: { sdc: { id: "sdc", idStable: false, diskseq: 7 } },
+    volumes: [{ disk: "sdc", mount: "/data", used: 98, size: 100 }],
+  } };
+  const readings = snap => model.barHighlightSignals("disks", snap, {}, "all", "used");
+  const first = readings(snapshot);
+  assert.equal(first[0].id, "space:kernel:sdc@7:/data");
+  assert.equal(first[0].target, "");
+  let state = model.advanceBarHighlights(null, first, 0, 5);
+  state = model.advanceBarHighlights(state, readings(snapshot), 5, 5);
+  assert.equal(state.signals[0].level, 2);
+  // A replacement drive with the same kernel name gets a new sequence key.
+  const replaced = { disks: {
+    perDisk: { sdc: { id: "sdc", idStable: false, diskseq: 8 } },
+    volumes: [{ disk: "sdc", mount: "/data", used: 98, size: 100 }],
+  } };
+  state = model.advanceBarHighlights(state, readings(replaced), 10, 5);
+  assert.equal(state.signals[0].id, "space:kernel:sdc@8:/data");
+  assert.equal(state.signals[0].level, 0);
+  // An old snapshot with no sequence number cannot tell drives apart.
+  const legacy = { disks: {
+    perDisk: { sdc: { id: "sdc" } },
+    volumes: [{ disk: "sdc", mount: "/data", used: 98, size: 100 }],
+  } };
+  state = model.advanceBarHighlights(null, readings(legacy), 20, 5);
+  state = model.advanceBarHighlights(state, readings(legacy), 25, 5);
+  assert.equal(state.signals[0].level, 0);
+});
+
+test("a manual volume choice follows its drive and clears after replacement", () => {
+  const volume = { disk: "sda", key: "sda", mount: "/media/stick" };
+  const share = { disk: "", key: "//nas/share", mount: "/mnt/share", kind: "network" };
+  const original = { disks: { perDisk: { sda: { id: "usb-old", idStable: true, diskseq: 4 } },
+    volumes: [volume, share] } };
+  const replaced = { disks: { perDisk: { sda: { id: "usb-new", idStable: true, diskseq: 5 } },
+    volumes: [volume, share] } };
+  const unplugged = { disks: { perDisk: {}, volumes: [volume, share] } };
+  const identity = model.volumeSelectionIdentity(original, "sda");
+  assert.equal(identity, "id:usb-old");
+  assert.notEqual(model.volumeSelectionIdentity(replaced, "sda"), identity);
+  assert.equal(model.volumeSelectionIdentity(unplugged, "sda"), "");
+  assert.equal(model.volumeSelectionIdentity(original, "//nas/share"), "volume://nas/share");
+  assert.equal(model.volumeSelectionIdentity({ disks: { perDisk: {}, volumes: [share] } }, "//nas/share"), "volume://nas/share");
+  assert.equal(model.volumeSelectionIdentity({ disks: { perDisk: {}, volumes: [] } }, "sda"), "");
 });
 
 test("highlight settings default to off and invalid threshold overrides fall back safely", () => {
