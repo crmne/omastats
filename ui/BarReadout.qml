@@ -235,7 +235,7 @@ WidgetButton {
         }
       }
       return [{
-        stat: pillIconStat,
+        stat: module === "network" ? "" : pillIconStat,
         text: pillText,
         reserve: module === "network" || module === "disks" ? pillReserveText : "",
         vtext: verticalText,
@@ -365,7 +365,7 @@ WidgetButton {
         required property int index
         readonly property var item: root.pillItems[index] || ({})
         barSize: root.barSize
-        stat: String(item.stat || root.moduleIconStat)
+        stat: item.stat === undefined ? root.moduleIconStat : String(item.stat)
         text: String(item.text || "")
         reserveText: String(item.reserve === undefined ? "" : item.reserve)
         fillColor: root.pillFill
@@ -530,7 +530,7 @@ WidgetButton {
         vertical: true
         width: root.cellWidth
         barSize: root.barSize
-        stat: String(item.stat || root.moduleIconStat)
+        stat: item.stat === undefined ? root.moduleIconStat : String(item.stat)
         text: String(item.text || "")
         reserveText: String(item.reserve === undefined ? "" : item.reserve)
         verticalText: String(item.vtext || item.text || "")

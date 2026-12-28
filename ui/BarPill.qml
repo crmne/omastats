@@ -70,6 +70,7 @@ Item {
       spacing: root.gap
 
       ModuleIcon {
+        visible: root.stat !== ""
         stat: root.stat
         color: root.inkColor
         inkHeight: root.inkHeight
@@ -98,6 +99,7 @@ Item {
       spacing: Style.space(2)
 
       ModuleIcon {
+        visible: root.stat !== ""
         stat: root.stat
         color: root.inkColor
         inkHeight: Math.max(8, root.inkHeight - 2)
