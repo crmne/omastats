@@ -662,6 +662,48 @@ test("bar view presets match module sets and resolve to their lists", () => {
   assert.equal(model.presetModules("nope"), "");
 });
 
+test("bar placement moves the widget between sections and keeps its settings", () => {
+  assert.deepEqual(plain(model.BAR_SECTIONS), ["left", "centerBegin", "center", "centerEnd", "right", "tray"]);
+  assert.deepEqual(plain(model.BAR_PLACEMENTS), ["left", "center", "right", "tray"]);
+  assert.equal(model.placementForSection("centerBegin"), "center");
+  assert.equal(model.placementForSection("centerEnd"), "center");
+  assert.equal(model.placementForSection("center"), "center");
+  assert.equal(model.placementForSection("tray"), "tray");
+  assert.equal(model.placementForSection("left"), "left");
+  assert.equal(model.placementForSection("right"), "right");
+
+  const layout = {
+    left: [{ id: "omarchy.menu" }, { id: "omarchy.workspaces" }],
+    center: [{ id: "omarchy.clock" }],
+    right: [{ id: "omarchy.tray" }, { id: "crmne.omastats", modules: "cpu,memory" }, { id: "omarchy.power" }],
+    tray: [{ id: "superwhisper.panel" }]
+  };
+  assert.deepEqual(plain(model.barEntryLocation({ layout }, "crmne.omastats")), { section: "right", index: 1 });
+  assert.equal(model.barEntryLocation({ layout }, "missing"), null);
+  assert.deepEqual(plain(model.barEntryLocation({ layout }, "omarchy.tray", { section: "right", index: 0 })), { section: "right", index: 0 });
+
+  assert.equal(model.moveBarEntryInLayout(layout, "crmne.omastats", "", -1, "left"), true);
+  assert.deepEqual(plain(layout.left.map(e => e.id)), ["omarchy.menu", "omarchy.workspaces", "crmne.omastats"]);
+  assert.equal(layout.left[2].modules, "cpu,memory");
+  assert.ok(!layout.right.some(e => e.id === "crmne.omastats"));
+
+  assert.equal(model.moveBarEntryInLayout(layout, "crmne.omastats", "", -1, "center"), true);
+  assert.deepEqual(plain(layout.center.map(e => e.id)), ["omarchy.clock", "crmne.omastats"]);
+
+  assert.equal(model.moveBarEntryInLayout(layout, "crmne.omastats", "", -1, "tray"), true);
+  assert.deepEqual(plain(layout.tray.map(e => e.id)), ["superwhisper.panel", "crmne.omastats"]);
+
+  assert.equal(model.moveBarEntryInLayout(layout, "crmne.omastats", "", -1, "right"), true);
+  assert.deepEqual(plain(layout.right.map(e => e.id)), ["omarchy.tray", "crmne.omastats", "omarchy.power"]);
+
+  assert.equal(model.moveBarEntryInLayout(layout, "crmne.omastats", "", -1, "right"), true);
+  assert.equal(model.moveBarEntryInLayout(layout, "crmne.omastats", "", -1, "middle"), false);
+  assert.equal(model.moveBarEntryInLayout(layout, "missing", "", -1, "left"), false);
+
+  const trayConfig = { layout: { tray: [{ id: "crmne.omastats", modules: "cpu" }] } };
+  assert.deepEqual(plain(model.savedBarSettings(trayConfig, "crmne.omastats", null)), { modules: "cpu" });
+});
+
 test("the bar shows discrete GPUs unless told otherwise", () => {
   const igpu = { id: "0000:11:00.0", integrated: true, vendor: "amd" };
   const dgpu = { id: "0000:01:00.0", vendor: "nvidia" };

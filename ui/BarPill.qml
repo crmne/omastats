@@ -26,8 +26,9 @@ Item {
   readonly property real padX: root.vertical ? Style.space(1) : Style.space(7)
   readonly property real padY: Style.space(3)
   // The disk drawing leaves more empty space on either side of its live area,
-  // so tighten its gap to sit as close to the figure as the other icons.
-  readonly property real gap: root.stat === "disk" ? Style.space(1) : Style.space(4)
+  // so trim its width to the drawing and tighten the gap to the figure.
+  readonly property bool trimIcon: root.stat === "disk"
+  readonly property real gap: root.trimIcon ? Style.space(2) : Style.space(4)
   readonly property real valueSize: Style.font.body
 
   TextMetrics {
@@ -77,6 +78,7 @@ Item {
         color: root.inkColor
         inkHeight: root.inkHeight
         level: root.iconLevel
+        width: root.trimIcon ? root.inkHeight * 0.8 : implicitWidth
         anchors.verticalCenter: parent.verticalCenter
       }
 

@@ -116,6 +116,60 @@ function presetModules(id) {
   return ""
 }
 
+// Bar layout sections in Omarchy's order, and the placements offered by the
+// Settings page. The three center sections all count as "center" in the UI.
+var BAR_SECTIONS = ["left", "centerBegin", "center", "centerEnd", "right", "tray"]
+var BAR_PLACEMENTS = ["left", "center", "right", "tray"]
+
+// Where a widget currently sits in a bar layout, as {section, index}, or null.
+function barEntryLocation(layoutOrConfig, id, location) {
+  var layout = layoutOrConfig && layoutOrConfig.layout ? layoutOrConfig.layout : (layoutOrConfig || {})
+  if (location && Array.isArray(layout[location.section]) && layout[location.section][location.index]
+      && String(layout[location.section][location.index].id) === String(id)) {
+    return { section: location.section, index: location.index }
+  }
+  for (var s = 0; s < BAR_SECTIONS.length; s++) {
+    var section = BAR_SECTIONS[s]
+    var entries = layout[section]
+    if (!Array.isArray(entries)) continue
+    for (var i = 0; i < entries.length; i++) {
+      if (entries[i] && String(entries[i].id) === String(id)) return { section: section, index: i }
+    }
+  }
+  return null
+}
+
+function placementForSection(section) {
+  var name = String(section || "")
+  if (name === "center" || name === "centerBegin" || name === "centerEnd") return "center"
+  if (name === "left" || name === "tray" || name === "right") return name
+  return "right"
+}
+
+// Move a widget entry between bar sections in place, keeping every setting on
+// the entry. Returns false when no matching entry exists or the placement is
+// unknown.
+function moveBarEntryInLayout(layout, id, fromSection, fromIndex, target) {
+  if (!layout || typeof layout !== "object" || BAR_PLACEMENTS.indexOf(target) === -1) return false
+  var location = barEntryLocation(layout, id, fromSection !== undefined && fromSection !== null
+    ? { section: String(fromSection), index: Number(fromIndex) } : null)
+  if (!location) return false
+  if (location.section === target) return true
+  var entry = layout[location.section].splice(location.index, 1)[0]
+  if (!Array.isArray(layout[target])) layout[target] = []
+  var dest = layout[target]
+  var anchors = { left: "omarchy.workspaces", right: "omarchy.tray" }
+  var insertAt = dest.length
+  var anchor = anchors[target]
+  if (anchor) {
+    for (var i = 0; i < dest.length; i++) {
+      if (dest[i] && String(dest[i].id) === anchor) { insertAt = i + 1; break }
+    }
+  }
+  dest.splice(insertAt, 0, entry)
+  return true
+}
+
 // Sampling intervals offered by the Settings page, in seconds.
 var REFRESH_STOPS = [0.1, 0.2, 0.5, 1, 2, 5, 10]
 
@@ -747,9 +801,8 @@ function savedBarSettings(barConfig, id, location) {
     entry = Array.isArray(entries) ? entries[location.index] : null
     if (!entry || entry.id !== id) return null
   } else {
-    var sections = ["left", "center", "right"]
-    for (var s = 0; s < sections.length; s++) {
-      var list = layout[sections[s]]
+    for (var s = 0; s < BAR_SECTIONS.length; s++) {
+      var list = layout[BAR_SECTIONS[s]]
       if (!Array.isArray(list)) continue
       for (var i = 0; i < list.length; i++) {
         if (!list[i] || list[i].id !== id) continue

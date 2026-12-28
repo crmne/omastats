@@ -135,6 +135,40 @@ Panel {
 
   function styleFor(module) { return Model.moduleStyle(settings, module) }
 
+  // Where this widget currently sits in the bar, and a way to move it from
+  // the Settings page. Bars that expose the scoped shell API mutate the
+  // layout directly; older bars fall back to `omarchy bar move`.
+  readonly property var barLayoutConfig: bar && bar.layoutConfig
+    ? bar.layoutConfig : (bar && bar.shell && bar.shell.barConfig ? bar.shell.barConfig.layout : null)
+  readonly property string barPlacement: {
+    var here = locateSelf()
+    var found = here && here.section ? here
+      : Model.barEntryLocation(barLayoutConfig || ({}), moduleName, null)
+    return Model.placementForSection(found ? found.section : "right")
+  }
+
+  function setBarPlacement(target) {
+    target = String(target || "")
+    if (Model.BAR_PLACEMENTS.indexOf(target) === -1) return false
+    var here = locateSelf()
+    var shellApi = bar ? bar.shell : null
+    if (shellApi && typeof shellApi.mutateShellConfig === "function") {
+      var moved = false
+      shellApi.mutateShellConfig(function(scoped) {
+        if (!scoped.bar || typeof scoped.bar !== "object") scoped.bar = {}
+        if (!scoped.bar.layout || typeof scoped.bar.layout !== "object") scoped.bar.layout = {}
+        moved = Model.moveBarEntryInLayout(scoped.bar.layout, moduleName,
+          here ? here.section : "", here ? here.index : -1, target)
+      })
+      if (moved) return true
+    }
+    if (bar && typeof bar.run === "function") {
+      bar.run("omarchy bar move " + moduleName + " --section " + target)
+      return true
+    }
+    return false
+  }
+
   function showTab(id) {
     var tab = Model.tabFor(id)
     if (panelTabs.indexOf(tab) === -1) tab = panelTabs[0]

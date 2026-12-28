@@ -43,6 +43,7 @@ Column {
     return out
   }
   readonly property string viewPreset: Model.barPreset(Model.settingValue(settings, "modules"))
+  readonly property string barPlacement: host && host.barPlacement ? String(host.barPlacement) : "right"
   readonly property var pages: {
     var out = []
     for (var i = 0; i < Model.PANEL_TABS.length; i++) {
@@ -183,6 +184,20 @@ Column {
       font.family: root.fontFamily
       font.pixelSize: Style.font.caption
       wrapMode: Text.WordWrap
+    }
+
+    ChoiceRow {
+      label: "Position"
+      options: [
+        { value: "left", label: "Left" },
+        { value: "center", label: "Center" },
+        { value: "right", label: "Right" },
+        { value: "tray", label: "System tray" }
+      ]
+      value: root.barPlacement
+      onChanged: function(value) {
+        if (root.host && typeof root.host.setBarPlacement === "function") root.host.setBarPlacement(value)
+      }
     }
 
     ChoiceRow {
