@@ -26,7 +26,9 @@ Item {
   readonly property real padX: root.vertical ? Style.space(1) : Style.space(7)
   readonly property real padY: Style.space(3)
   readonly property real gap: Style.space(4)
-  readonly property real valueSize: Style.font.body
+  // Iconless pills (network rates) use the caption size so both directions fit
+  // in a capsule the same height as the rest of the bar.
+  readonly property real valueSize: root.stat === "" ? Style.font.caption : Style.font.body
 
   TextMetrics {
     id: actual

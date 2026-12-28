@@ -199,7 +199,6 @@ WidgetButton {
 
   readonly property string pillText: {
     if (!ready) return "…"
-    if (module === "network") return "↑ " + Model.compactRate(net.tx) + "  ↓ " + Model.compactRate(net.rx)
     if (module === "disks") {
       var rates = "R " + Model.compactRate(diskRead) + "  W " + Model.compactRate(diskWrite)
       if (diskShow === "used") return Model.percentText(ringValue * 100)
@@ -210,7 +209,6 @@ WidgetButton {
   }
 
   readonly property string pillReserveText: {
-    if (module === "network") return "↑ 999K  ↓ 999K"
     if (module === "disks") {
       if (diskShow === "used") return "100%"
       if (diskShow === "both") return "100%  R 999K  W 999K"
@@ -220,13 +218,22 @@ WidgetButton {
   }
 
   readonly property var pillItems: {
+    if (module === "network") {
+      var up = ready ? "↑" + Model.compactRate(net.tx) : "…"
+      var down = ready ? "↓" + Model.compactRate(net.rx) : ""
+      return [{
+        stat: "",
+        text: ready ? up + " " + down : "…",
+        reserve: "",
+        vtext: up,
+        vsecond: down,
+        level: 1
+      }]
+    }
     if (module !== "sensors") {
       var verticalText = pillText
       var verticalSecondary = ""
-      if (module === "network") {
-        verticalText = ready ? Model.compactRate(net.tx) : "…"
-        verticalSecondary = ready ? Model.compactRate(net.rx) : ""
-      } else if (module === "disks") {
+      if (module === "disks") {
         if (diskShow === "speed") {
           verticalText = ready ? Model.compactRate(diskRead) : "…"
           verticalSecondary = ready ? Model.compactRate(diskWrite) : ""
@@ -235,9 +242,9 @@ WidgetButton {
         }
       }
       return [{
-        stat: module === "network" ? "" : pillIconStat,
+        stat: pillIconStat,
         text: pillText,
-        reserve: module === "network" || module === "disks" ? pillReserveText : "",
+        reserve: module === "disks" ? pillReserveText : "",
         vtext: verticalText,
         vsecond: verticalSecondary,
         level: module === "battery" && battery ? Model.num(battery.percent) / 100 : 1
