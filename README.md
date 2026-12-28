@@ -255,7 +255,7 @@ Open the panel and click the gear at the right end of the tab strip (or press `s
   (0.1 s to 10 s), history span (30 s to 1 h, in steps such as 4, 10 and 30
   minutes), bar graph width, and a reset.
 
-**The bar is monochrome**, following the bar's foreground ink and a dimmer
+**The bar is monochrome by default**, following the bar's foreground ink and a dimmer
 shade of it for paired series in pills, meters, icons, graphs, rings and
 labels. Pills invert the bar colors: the capsule takes the foreground and the
 icon and figure take the contrasting background, so they stay black and white
@@ -265,8 +265,28 @@ least one task was waiting (Linux PSI, 10% and 40%). Disk labels use mean
 request latency (20 and 80 ms, or 100 and 400 ms for rotating disks). All
 disks shows the worst grade, then the longest delay. GPU and VRAM use load and
 occupancy (85% and 95%). Network uses the busier direction of the default link
-(80% and 95% of its reported speed). These numbers are advisory hints in the
-tooltip, not colors on the bar.
+(80% and 95% of its reported speed).
+
+Enable **Highlight high usage** in **Settings → Bar** for amber warnings and
+red critical highlights. A reading has to stay high for five seconds. It
+recovers after three seconds below 95% of the threshold. Hover over a
+highlight to see which reading triggered it and at what threshold.
+
+| Readout | Warning | Critical |
+| --- | ---: | ---: |
+| CPU busy, memory used, disk space used | 85% | 95% |
+| Download or upload, independently | 80% of link speed | 95% of link speed |
+| Disk request latency | 20 ms (100 ms on hard disks) | 80 ms (400 ms on hard disks) |
+
+Memory usage accounts for available, reclaimable memory. Disk space
+highlights check each mounted volume in the readout, so a nearly full volume
+can stand out even when the combined percentage is low. Click a highlighted
+disk readout to open the affected drive when it can be identified. Disk speed
+readouts highlight sustained latency. **Customize thresholds** also lets you
+set separate download, upload, read and write rate limits in MiB/s. A custom
+rate sets the critical limit, with warning at 80% of that rate. If the
+sampler cannot report a link speed, set a rate limit to highlight that
+direction.
 
 GPU tab utilization colors are off by default. When enabled, they grade the
 GPU tab's load and VRAM history samples and dots by utilization: low below
@@ -309,6 +329,10 @@ can be edited there by hand or through Setup → Plugins:
 | `tabs`                    | `cpu,gpu,memory,disks,network,sensors,power` | Tabs shown in the panel; `battery` reads as `power`  |
 | `graphWidth`              | `36`                                      | Width of each mini graph in the bar                       |
 | `barLabels`               | `icon`                                    | `icon` draws the module icon (and is always used by pills and meters), `text` stacks the module's letters vertically (across a vertical bar), `inline` writes the short name horizontally on one line |
+| `highlightUsage`          | `false`                                   | Highlight sustained CPU, memory, network and disk usage |
+| `cpuHighlight`, `memoryHighlight`, `diskSpaceHighlight` | `85,95` | Warning and critical percentages, in order |
+| `downloadHighlight`, `uploadHighlight` | `0` | Critical rate in MiB/s, or `0` to use the reported link speed |
+| `diskReadHighlight`, `diskWriteHighlight` | `0` | Critical rate in MiB/s, or `0` to leave throughput ungraded |
 | `barDisks`                | *(follows `disksSource`, space used)*     | Disk readouts as `disk:show`, e.g. `all:speed,nvme-Samsung_SSD_970_EVO_Plus_1TB_S4EWNF0M921645X:both`; `show` is `speed`, `used` or `both`, `none` hides them |
 | `disksSource`             | `all`                                     | Disks page activity when the panel opens: `all` or a disk's by-id name |
 | `barSensors`              | `cpu`                                     | Sensor readouts: `cpu`, `gpu`, `gpu:<PCI address>`, `gpufan:<PCI address>`, or hwmon ids like `nct6687/fan1` or `nvme@0000:02:00.0/temp1` |
@@ -374,11 +398,10 @@ In the panel, graph colours come from the active theme: the accent is the first
 series and the theme colour furthest around the hue wheel (magenta, cyan or
 blue preferred) is the second, so user/system, upload/download and read/write
 always read as a pair in any theme. Warnings use the theme's yellow and red,
-and data keeps the theme palette and identity dots. In the bar, every readout
-is monochrome: the bar foreground and a dimmer shade form the pair for stacked
-graphs and mirrored traffic, and pills invert the bar foreground and
-background for their capsule fill and ink. That keeps the bar matching
-Omarchy's own monochrome status icons in every theme.
+and data keeps the theme palette and identity dots. The bar normally matches
+Omarchy's monochrome status icons. Its foreground and a dimmer shade form
+the pair for stacked graphs and mirrored traffic. Pills invert the bar
+foreground and background for their capsule fill and ink.
 
 The tab strip gives every module an equal slot, the settings gear included, so
 nothing shifts when you switch, and the panel sizes itself so every tab is

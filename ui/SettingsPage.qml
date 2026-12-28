@@ -13,7 +13,9 @@ Column {
   property var service: null
   property var host: null
   property var settings: ({})
-  property int focusedColorEditors: 0
+  property int focusedEditors: 0
+  property bool showHighlightThresholds: false
+  readonly property bool highlightUsage: Model.flag(settings, "highlightUsage")
   property string temperatureUnit: "Celsius"
   property bool publicIpEnabled: true
   property color foreground: Commons.Color.popups.text
@@ -144,6 +146,11 @@ Column {
 
   function num(key) { return Number(Model.settingValue(settings, key)) }
 
+  function editorFocusChanged(focused) {
+    focusedEditors = Math.max(0, focusedEditors + (focused ? 1 : -1))
+    if (host) host.searchActive = focusedEditors > 0
+  }
+
   function setModuleEnabled(id, enabled) {
     var list = barModules.slice()
     var at = list.indexOf(id)
@@ -211,6 +218,58 @@ Column {
       onChanged: function(value) {
         var modules = Model.presetModules(value)
         if (modules !== "") root.set("modules", modules)
+      }
+    }
+
+    FlagRow {
+      label: "Highlight high usage"
+      checked: root.highlightUsage
+      onToggled: root.set("highlightUsage", !checked)
+    }
+
+    Button {
+      visible: root.highlightUsage
+      text: root.showHighlightThresholds ? "Hide thresholds" : "Customize thresholds"
+      bordered: true
+      foreground: root.foreground
+      fontFamily: root.fontFamily
+      fontSize: Style.font.bodySmall
+      onClicked: root.showHighlightThresholds = !root.showHighlightThresholds
+    }
+
+    Column {
+      visible: root.highlightUsage && root.showHighlightThresholds
+      width: parent.width
+      spacing: Style.space(4)
+
+      Text {
+        width: parent.width
+        textFormat: Text.PlainText
+        text: "Enter a warning and critical percentage, separated by a comma. A custom rate sets the critical limit. Warning starts at 80% of that rate."
+        color: root.foreground
+        opacity: 0.65
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        wrapMode: Text.WordWrap
+      }
+
+      Repeater {
+        model: [
+          { key: "cpuHighlight", label: "CPU busy (%)" },
+          { key: "memoryHighlight", label: "Memory used (%)" },
+          { key: "diskSpaceHighlight", label: "Disk space used (%)" },
+          { key: "downloadHighlight", label: "Download (MiB/s)", fallback: "Auto" },
+          { key: "uploadHighlight", label: "Upload (MiB/s)", fallback: "Auto" },
+          { key: "diskReadHighlight", label: "Disk read (MiB/s)", fallback: "Off" },
+          { key: "diskWriteHighlight", label: "Disk write (MiB/s)", fallback: "Off" }
+        ]
+
+        delegate: ThresholdRow {
+          required property var modelData
+          key: modelData.key
+          label: modelData.label
+          placeholder: modelData.fallback || "Default"
+        }
       }
     }
 
@@ -595,6 +654,90 @@ Column {
 
   // ---------------------------------------------------------- components
 
+  component ThresholdRow: Item {
+    id: threshold
+
+    property string key: ""
+    property string label: ""
+    property string placeholder: ""
+    property bool invalid: false
+    readonly property bool rate: typeof Model.SETTINGS[key] === "number"
+    readonly property string displayed: {
+      var value = Model.highlightLimits(root.settings, key)
+      if (value === null) value = Model.highlightLimits({}, key)
+      return rate ? (value ? String(value) : "") : (value ? value.join(", ") : "")
+    }
+    onDisplayedChanged: if (!editor.activeFocus) editor.text = displayed
+
+    width: parent ? parent.width : implicitWidth
+    height: editor.height + (invalid ? validation.implicitHeight + Style.space(2) : 0)
+
+    Text {
+      anchors.left: parent.left
+      anchors.right: editor.left
+      anchors.rightMargin: Style.space(8)
+      anchors.verticalCenter: editor.verticalCenter
+      text: threshold.label
+      color: root.foreground
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+      elide: Text.ElideRight
+    }
+
+    KeyField {
+      id: editor
+      anchors.top: parent.top
+      anchors.right: parent.right
+      width: Style.space(88)
+      height: Style.space(26)
+      text: threshold.displayed
+      placeholderText: threshold.placeholder
+      maximumLength: 12
+      horizontalAlignment: Text.AlignRight
+      foreground: root.foreground
+      font.pixelSize: Style.font.caption
+      Accessible.name: threshold.label
+      onTextChanged: threshold.invalid = false
+      onActiveFocusChanged: root.editorFocusChanged(activeFocus)
+      onEditingFinished: {
+        if (text === threshold.displayed) return
+        var draft = {}
+        draft[threshold.key] = text.trim() || Model.SETTINGS[threshold.key]
+        var value = Model.highlightLimits(draft, threshold.key)
+        if (value === null) {
+          threshold.invalid = true
+          return
+        }
+        if (threshold.rate) {
+          if (String(value || "") !== threshold.displayed) root.set(threshold.key, value)
+          text = value ? String(value) : ""
+        } else {
+          if (value.join(", ") !== threshold.displayed) root.set(threshold.key, value.join(","))
+          text = value.join(", ")
+        }
+      }
+      Keys.onEscapePressed: function(event) {
+        text = threshold.displayed
+        threshold.invalid = false
+        focus = false
+        event.accepted = true
+      }
+    }
+
+    Text {
+      id: validation
+      anchors.top: editor.bottom
+      anchors.topMargin: Style.space(2)
+      width: parent.width
+      visible: threshold.invalid
+      text: threshold.rate ? "Enter a rate from 0 to 1,000,000 MiB/s." : "Enter two increasing whole percentages from 1 to 100."
+      color: Commons.Color.urgent
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.caption
+      wrapMode: Text.WordWrap
+    }
+  }
+
   // Toggle chip in the View grid: selects which readouts appear in the bar.
   component ViewChip: Item {
     id: viewChip
@@ -882,8 +1025,7 @@ Column {
       onActiveFocusChanged: {
         // Editors can gain and lose focus in either order during a handoff.
         if (activeFocus) colorRow.editStartText = text
-        root.focusedColorEditors = Math.max(0, root.focusedColorEditors + (activeFocus ? 1 : -1))
-        if (root.host) root.host.searchActive = root.focusedColorEditors > 0
+        root.editorFocusChanged(activeFocus)
       }
       onEditingFinished: {
         if (text === colorRow.editStartText) {

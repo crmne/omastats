@@ -30,6 +30,14 @@ var SETTINGS = {
   cpuStyle: "pill", gpuStyle: "pill", memoryStyle: "pill", disksStyle: "pill", networkStyle: "", sensorsStyle: "", batteryStyle: "",
   graphWidth: 36,
   barLabels: "icon",
+  highlightUsage: false,
+  cpuHighlight: "85,95",
+  memoryHighlight: "85,95",
+  diskSpaceHighlight: "85,95",
+  downloadHighlight: 0,
+  uploadHighlight: 0,
+  diskReadHighlight: 0,
+  diskWriteHighlight: 0,
   disksSource: "all",
   barDisks: "",
   barSensors: "cpu",
@@ -553,6 +561,136 @@ function labelSignal(module, snapshot, gpu, disk) {
     return worst
   }
   return null
+}
+
+// Bar thresholds. A zero rate limit uses the link speed for network traffic
+// or leaves disk throughput ungraded. Rate limits are entered in MiB/s.
+function highlightLimits(settings, key) {
+  var text = String(settingValue(settings, key)).trim()
+  if (typeof SETTINGS[key] === "number") {
+    var rate = Number(text)
+    return isFinite(rate) && rate >= 0 && rate <= 1000000 ? rate : null
+  }
+  var parts = text.split(",").map(function(part) { return part.trim() })
+  if (parts.length !== 2 || !parts.every(function(part) { return /^\d{1,3}$/.test(part) })) return null
+  var warning = Number(parts[0]), critical = Number(parts[1])
+  return warning > 0 && warning < critical && critical <= 100 ? [warning, critical] : null
+}
+
+function barHighlightSignals(module, snapshot, settings, disk, diskShow) {
+  var signals = []
+  function valid(value) { return typeof value === "number" && isFinite(value) && value >= 0 }
+  function limits(key) {
+    var value = highlightLimits(settings, key)
+    return value === null ? highlightLimits({}, key) : value
+  }
+  function add(id, series, label, value, band, format, target) {
+    if (!valid(value)) return
+    signals.push({ id: id, series: series, label: label, value: value, limits: band, format: format, target: target || "" })
+  }
+  function rate(id, series, label, value, critical, target) {
+    var bytes = critical * 1048576
+    add(id, series, label, value, [bytes * 0.8, bytes], "rate", target)
+  }
+
+  if (module === "cpu") {
+    add("cpu", "main", "CPU busy", (snapshot.cpu || {}).total, limits("cpuHighlight"), "percent")
+  } else if (module === "memory") {
+    var memory = snapshot.mem || {}
+    if (memory.total > 0 && valid(memory.used))
+      add("memory", "main", "Memory used", 100 * memory.used / memory.total, limits("memoryHighlight"), "percent")
+  } else if (module === "network") {
+    var network = snapshot.net || {}
+    if (network.online === false) return signals
+    var link = (network.ifaces || []).find(function(item) { return item.up && item.name === network.default })
+    var directions = [
+      { key: "downloadHighlight", field: "rx", label: "Download" },
+      { key: "uploadHighlight", field: "tx", label: "Upload" }
+    ]
+    directions.forEach(function(direction) {
+      var id = direction.field + ":" + (network.default || "")
+      var limit = limits(direction.key)
+      if (limit > 0) {
+        rate(id, direction.field, direction.label, network[direction.field], limit)
+      } else if (link && link.speed > 0 && valid(link[direction.field])) {
+        add(id + ":" + link.speed, direction.field, direction.label + " link use", link[direction.field] * 800 / (link.speed * 1000000),
+          [80, 95], "percent")
+      }
+    })
+  } else if (module === "disks") {
+    var disks = snapshot.disks || {}
+    var drives = disks.perDisk || {}
+    var volumes = Array.isArray(disks.volumes) ? disks.volumes : []
+    var localVolumes = volumes.filter(function(volume) {
+      return disk === "all" ? volume.kind !== "network" && (!!drives[volume.disk] || volume.fstype === "zfs") : volume.disk === disk
+    })
+    if (!localVolumes.length && disk === "all")
+      localVolumes = volumes.filter(function(volume) { return volume.mount === "/" && volume.kind !== "network" })
+
+    if (diskShow !== "speed") {
+      var spaceLimits = limits("diskSpaceHighlight")
+      localVolumes.forEach(function(volume) {
+        if (volume.mount && volume.size > 0 && valid(volume.used))
+          add("space:" + diskId(snapshot, volume.disk) + ":" + volume.mount, "space", volume.mount + " used", 100 * volume.used / volume.size,
+            spaceLimits, "percent", volumeKey(volume))
+      })
+    }
+    if (diskShow !== "used") {
+      Object.keys(drives).forEach(function(name) {
+        if (disk !== "all" && disk !== name) return
+        var drive = drives[name]
+        var rotational = volumes.some(function(volume) { return volume.disk === name && volume.rotational })
+        var warning = rotational ? 100 : 20
+        // An idle drive has no request to time.
+        var latency = drive.latency == null && drive.busy === 0 ? 0 : drive.latency
+        add("latency:" + diskId(snapshot, name), "latency", name + " request latency", latency,
+          [warning, warning * 4], "latency", name)
+      })
+      var source = disk === "all" ? disks : drives[disk]
+      var readLimit = limits("diskReadHighlight"), writeLimit = limits("diskWriteHighlight")
+      var prefix = disk === "all" ? "Disk" : disk
+      var target = disk === "all" ? "" : disk
+      if (source && readLimit > 0) rate("read:" + disk, "read", prefix + " read", source.read, readLimit, target)
+      if (source && writeLimit > 0) rate("write:" + disk, "write", prefix + " write", source.write, writeLimit, target)
+    }
+  }
+  return signals
+}
+
+// Advance each threshold independently from consecutive samples. A high
+// reading must persist for five seconds. Recovery takes three seconds below
+// 95% of the threshold, so small fluctuations cannot keep changing the tint.
+function advanceBarHighlights(previous, signals, now, interval) {
+  var gap = previous ? now - previous.time : 0
+  var prior = previous && gap >= 0 && gap <= Math.max(0.5, interval * 2.5) ? previous.signals : []
+  var next = signals.map(function(signal) {
+    var old = prior.find(function(item) {
+      return item.id === signal.id && item.format === signal.format
+        && item.limits[0] === signal.limits[0] && item.limits[1] === signal.limits[1]
+    })
+    var bands = signal.limits.map(function(limit, index) {
+      var band = old ? old.bands[index] : { active: false, since: null }
+      var changing = band.active ? signal.value < limit * 0.95 : signal.value >= limit
+      if (!changing) return { active: band.active, since: null }
+      var since = band.since === null ? now : band.since
+      if (Math.round((now - since) * 1000) >= (band.active ? 3000 : 5000))
+        return { active: !band.active, since: null }
+      return { active: band.active, since: since }
+    })
+    var level = bands[1].active ? 2 : (bands[0].active ? 1 : 0)
+    return Object.assign({}, signal, { bands: bands, level: level })
+  })
+  return { time: now, signals: next }
+}
+
+function barHighlightText(signal) {
+  function format(value) {
+    if (signal.format === "rate") return Number((value / 1048576).toPrecision(4)) + " MiB/s"
+    if (signal.format === "latency") return latencyText(value)
+    return Number(value.toFixed(1)) + "%"
+  }
+  var limit = format(signal.limits[signal.level - 1])
+  return (signal.level === 2 ? "Critical" : "Warning") + " · " + signal.label + " " + format(signal.value) + " · threshold " + limit
 }
 
 // Saved disk and sensor choices rewritten to the identities the sampler

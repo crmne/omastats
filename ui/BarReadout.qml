@@ -29,7 +29,7 @@ WidgetButton {
   // bar on a vertical one); "icon" draws the module's vector icon.
   property string labelMode: "text"
 
-  signal activated(string module, int button)
+  signal activated(string module, int button, string diskTarget)
 
   readonly property var snap: service ? service.snapshot : ({})
   readonly property var hist: service ? service.history : ({})
@@ -57,10 +57,8 @@ WidgetButton {
   // Disk read/write figures, stacked beside the graph.
   readonly property bool showRates: !pillMode && !meterMode && isDisk && diskFigure && diskSpeed
   readonly property bool twoLine: module === "network" || isDisk
-  // Bar readouts are monochrome: the bar's foreground ink and a dimmer second
-  // shade for paired series, never the panel's accent palette.
-  readonly property color s1: foreground
-  readonly property color s2: Util.alpha(foreground, 0.58)
+  readonly property color s1: highlightInk(highlightLevel())
+  readonly property color s2: Util.alpha(s1, highlightLevel() ? 0.75 : 0.58)
   // A vertical bar stacks label, picture and figure in a column as wide as
   // the bar, so the picture takes that width instead of graphWidth.
   readonly property real cellWidth: Math.max(12, barSize - Style.space(6))
@@ -95,7 +93,7 @@ WidgetButton {
     var limit = module === "gpu" && gpu ? gpu.powerLimit : null
     return Model.finiteWatts(limit) && Number(limit) > 0 ? Number(limit) : 0
   }
-  readonly property color percentageColor: foreground
+  readonly property color percentageColor: highlightInk(highlightLevel(isDisk ? "space" : "main"))
 
   // Disk activity: the selected device when present, otherwise every disk.
   readonly property bool singleDisk: disksSource !== "all" && !!(disks.perDisk && disks.perDisk[disksSource])
@@ -116,7 +114,7 @@ WidgetButton {
     }
     return 0
   }
-  readonly property color ringColor: foreground
+  readonly property color ringColor: percentageColor
 
   // Icon drawing for each module, independent of the legacy Nerd Font glyphs.
   readonly property string moduleIconStat: {
@@ -134,16 +132,72 @@ WidgetButton {
   }
   readonly property string pillIconStat: pillMode && wattMode ? "power" : moduleIconStat
 
-  // Monochrome capsules and meters: fill and ink use the bar foreground and
-  // its contrasting theme background, keeping every theme black and white.
-  readonly property color pillFill: foreground
+  readonly property bool highlightEnabled: Model.flag(settings, "highlightUsage")
+    && (module === "cpu" || module === "memory" || module === "network" || isDisk)
+  property var highlightState: null
+  readonly property var activeHighlights: highlightEnabled && ready && highlightState
+    ? highlightState.signals.filter(function(signal) { return signal.level > 0 }).sort(function(a, b) {
+      return b.level - a.level || b.value / b.limits[b.level - 1] - a.value / a.limits[a.level - 1]
+    }) : []
+  readonly property bool lightPill: foreground.hslLightness > 0.58
+  readonly property int pillSeverity: highlightLevel()
+  readonly property color pillFill: pillSeverity === 0 ? foreground
+    : lightPill ? (pillSeverity === 2 ? "#edb1b5" : "#e8c78f")
+      : (pillSeverity === 2 ? "#75353d" : "#63491e")
   readonly property color pillInk: {
-    var light = foreground.hslLightness > 0.58
     var bg = Commons.Color.background
-    if (light) return bg.hslLightness < 0.35 ? bg : Qt.rgba(0.06, 0.07, 0.09, 1)
+    if (pillSeverity > 0) return lightPill ? "#231719" : "#fff8f4"
+    if (lightPill) return bg.hslLightness < 0.35 ? bg : Qt.rgba(0.06, 0.07, 0.09, 1)
     return bg.hslLightness > 0.65 ? bg : Qt.rgba(0.96, 0.97, 0.98, 1)
   }
-  readonly property color gaugeColor: foreground
+  readonly property color gaugeColor: percentageColor
+
+  function sampleHighlights() {
+    if (!ready || !highlightEnabled) {
+      highlightState = null
+      highlightExpiry.stop()
+      return
+    }
+    var interval = Number(snap.interval) || 1
+    var now = typeof snap.t === "number" ? snap.t : Date.now() / 1000
+    var signals = Model.barHighlightSignals(module, snap, settings, disksSource, diskShow)
+    highlightState = Model.advanceBarHighlights(highlightState, signals, now, interval)
+    highlightExpiry.interval = Math.max(1000, Math.ceil(interval * 2500))
+    highlightExpiry.restart()
+  }
+
+  onSnapChanged: if (highlightEnabled) Qt.callLater(sampleHighlights)
+  onReadyChanged: if (highlightEnabled) Qt.callLater(sampleHighlights)
+  onHighlightEnabledChanged: Qt.callLater(sampleHighlights)
+  onDisksSourceChanged: if (highlightEnabled) Qt.callLater(sampleHighlights)
+  onDiskShowChanged: if (highlightEnabled) Qt.callLater(sampleHighlights)
+  Component.onCompleted: if (highlightEnabled) Qt.callLater(sampleHighlights)
+
+  Timer {
+    id: highlightExpiry
+    onTriggered: root.highlightState = null
+  }
+
+  function highlightLevel(series) {
+    for (var i = 0; i < activeHighlights.length; i++) {
+      var signal = activeHighlights[i]
+      if (!series || signal.series === series || (signal.series === "latency" && (series === "read" || series === "write")))
+        return signal.level
+    }
+    return 0
+  }
+
+  function highlightInk(level) {
+    if (level === 0) return foreground
+    if (lightPill) return level === 2 ? "#eba4ad" : "#e4bc79"
+    return level === 2 ? "#983d49" : "#7b541c"
+  }
+
+  function rateInk(first, dim) {
+    var series = isDisk ? (first ? "read" : "write") : (first ? "tx" : "rx")
+    var level = highlightLevel(series)
+    return level ? highlightInk(level) : (dim ? Util.alpha(foreground, 0.58) : foreground)
+  }
 
   // Sensors: one glyph + figure per selected sensor that exists right now.
   readonly property var sensorReadings: {
@@ -224,7 +278,7 @@ WidgetButton {
       return [{
         stat: "",
         text: ready ? up + " " + down : "…",
-        reserve: "",
+        reserve: highlightEnabled ? "↑999K ↓999K" : "",
         vtext: up,
         vsecond: down,
         level: 1
@@ -338,10 +392,27 @@ WidgetButton {
   fixedWidth: vertical ? -1 : content.implicitWidth + scaledHorizontalMargin * 2
   fixedHeight: vertical ? Math.max(Style.bar.iconSlot, stack.implicitHeight + Style.space(7)) : -1
   readonly property var indicator: ready ? Model.labelSignal(module, snap, gpu, disksSource) : null
-  readonly property color labelColor: foreground
-  tooltipText: tooltip() + (indicator && module !== "gpu" && module !== "gpuMemory" ? "\n" + indicator.text : "")
+  readonly property color labelColor: highlightInk(highlightLevel())
+  readonly property string highlightDetails: {
+    if (activeHighlights.length)
+      return activeHighlights.slice(0, 3).map(Model.barHighlightText).join("\n") + "\n"
+    if (highlightEnabled && ready && module === "network") {
+      if (net.online === false) return "Network disconnected\n"
+      var signals = highlightState ? highlightState.signals : []
+      if (signals.length < 2) return "Network highlight needs a link speed or rate limit\n"
+    }
+    return ""
+  }
+  tooltipText: highlightDetails + tooltip() + (indicator && module !== "gpu" && module !== "gpuMemory" ? "\n" + indicator.text : "")
+  Accessible.role: Accessible.Button
+  Accessible.name: def.label
+  Accessible.description: activeHighlights.length ? highlightDetails.trim() : ""
+  Accessible.onPressAction: root.triggerPress(Qt.LeftButton)
 
-  onPressed: function(button) { root.activated(root.module, button) }
+  onPressed: function(button) {
+    var target = root.activeHighlights.find(function(signal) { return signal.target !== "" })
+    root.activated(root.module, button, target ? target.target : "")
+  }
 
   TextMetrics {
     id: reserve
@@ -377,6 +448,8 @@ WidgetButton {
         reserveText: String(item.reserve === undefined ? "" : item.reserve)
         fillColor: root.pillFill
         inkColor: root.pillInk
+        severity: root.pillSeverity
+        highlightsEnabled: root.highlightEnabled
         fontFamily: root.fontFamily
         inkHeight: Math.max(9, Style.bar.iconSize)
         iconLevel: item.level === undefined ? 1 : item.level
@@ -544,6 +617,8 @@ WidgetButton {
         verticalSecondary: String(item.vsecond || "")
         fillColor: root.pillFill
         inkColor: root.pillInk
+        severity: root.pillSeverity
+        highlightsEnabled: root.highlightEnabled
         fontFamily: root.fontFamily
         inkHeight: Math.max(9, Style.bar.iconSize)
         iconLevel: item.level === undefined ? 1 : item.level
@@ -593,13 +668,13 @@ WidgetButton {
 
         FitText {
           text: root.ready ? Model.compactRate(root.module === "network" ? root.net.tx : root.diskRead) : "…"
-          color: root.s2
+          color: root.rateInk(true, true)
           font.family: root.fontFamily
         }
 
         FitText {
           text: root.ready ? Model.compactRate(root.module === "network" ? root.net.rx : root.diskWrite) : "…"
-          color: root.s1
+          color: root.rateInk(false, false)
           font.family: root.fontFamily
         }
       }
@@ -753,8 +828,8 @@ WidgetButton {
       gap: 1
       up: root.module === "network" ? (root.hist.netTx || []) : root.diskReadHistory
       down: root.module === "network" ? (root.hist.netRx || []) : root.diskWriteHistory
-      upColor: root.s2
-      downColor: root.s1
+      upColor: root.rateInk(true, true)
+      downColor: root.rateInk(false, false)
       floor: root.module === "network" ? 10240 : 262144
       midlineColor: Util.alpha(root.foreground, 0.32)
     }
@@ -799,7 +874,7 @@ WidgetButton {
         textFormat: Text.PlainText
         width: Math.ceil(reserve.advanceWidth)
         text: root.primaryText
-        color: root.foreground
+        color: root.rateInk(true, false)
         font.family: root.fontFamily
         font.pixelSize: Style.font.caption
         lineHeight: 0.95
@@ -810,7 +885,7 @@ WidgetButton {
         textFormat: Text.PlainText
         width: Math.ceil(reserve.advanceWidth)
         text: root.secondaryText
-        color: root.foreground
+        color: root.rateInk(false, false)
         font.family: root.fontFamily
         font.pixelSize: Style.font.caption
         lineHeight: 0.95
