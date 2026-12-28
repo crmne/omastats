@@ -884,3 +884,97 @@ test("expanded process group stays put with fresh totals across reordering", () 
   assert.deepEqual(plain(model.pinnedProcesses([items[1]], pinned)), [items[1],pinned.row]);
   assert.equal(model.pinnedProcesses(items,null),items);
 });
+
+test("bar highlights require sustained samples and clear with hysteresis at any cadence", () => {
+  for (const interval of [0.1, 1, 2, 5, 10]) {
+    let state = null;
+    let sample = (time, cpu) => {
+      const readings = model.barHighlightSignals("cpu", { cpu: { total: cpu } }, {}, "all", "used");
+      state = model.advanceBarHighlights(state, readings, time, interval);
+      return state.signals[0].level;
+    };
+    const highDuration = Math.ceil(5 / interval) * interval;
+    for (let n = 0; n * interval < highDuration; n++) assert.equal(sample(n * interval, 97), 0);
+    assert.equal(sample(highDuration, 97), 2);
+    const recovery = highDuration + 2 * interval;
+    assert.equal(sample(highDuration + interval, 93), 2);
+    for (let n = 0; n * interval < 3; n++) assert.equal(sample(recovery + n * interval, 80), 2);
+    assert.equal(sample(recovery + Math.ceil(3 / interval) * interval, 80), 0);
+  }
+});
+
+test("bar highlights discard spikes, missing data and interrupted sampling", () => {
+  let state = null;
+  const sample = (time, cpu) => {
+    state = model.advanceBarHighlights(state,
+      model.barHighlightSignals("cpu", { cpu: { total: cpu } }, {}, "all", "used"), time, 1);
+    return state.signals[0]?.level;
+  };
+  assert.equal(sample(0, 97), 0);
+  assert.equal(sample(1, 97), 0);
+  assert.equal(sample(2, 50), 0);
+  assert.equal(sample(3, 90), 0);
+  assert.equal(sample(4, 90), 0);
+  assert.equal(sample(5, 90), 0);
+  assert.equal(sample(6, 98), 0);
+  assert.equal(sample(7, 98), 0);
+  assert.equal(sample(8, 98), 1);
+  assert.equal(sample(9, 98), 1);
+  assert.equal(sample(10, 98), 1);
+  assert.equal(sample(11, 98), 2);
+  assert.equal(sample(20, 98), 0);
+  assert.equal(sample(21, null), undefined);
+  assert.equal(sample(22, 98), 0);
+});
+
+test("rate limits grade directions independently and work without a reported link speed", () => {
+  const net = { default: "eth0", online: true, rx: 122e6, tx: 10e6,
+    ifaces: [{ name: "eth0", up: true, speed: 1000, rx: 122e6, tx: 10e6 }] };
+  const signals = settings => model.barHighlightSignals("network", { net }, settings);
+  let state = model.advanceBarHighlights(null, signals({}), 0, 5);
+  state = model.advanceBarHighlights(state, signals({}), 5, 5);
+  assert.deepEqual(plain(state.signals.map(s => [s.series, s.level])), [["rx", 2], ["tx", 0]]);
+  assert.match(model.barHighlightText(state.signals[0]), /Critical.*Download link use 97.6%.*95%/);
+
+  net.ifaces[0].speed = 0;
+  assert.equal(signals({}).length, 0);
+  const custom = signals({ uploadHighlight: 8 });
+  assert.equal(custom.length, 1);
+  assert.equal(custom[0].series, "tx");
+  assert.deepEqual(plain(custom[0].limits), [8 * 1048576 * 0.8, 8 * 1048576]);
+  net.online = false;
+  assert.equal(signals({ uploadHighlight: 8 }).length, 0);
+});
+
+test("disk highlights identify a full volume and use separate disk latency and rate limits", () => {
+  const snapshot = { disks: {
+    read: 40 * 1048576, write: 6 * 1048576,
+    perDisk: { sda: { latency: 85 }, sdb: { latency: 105 } },
+    volumes: [
+      { disk: "sda", mount: "/", used: 100, size: 500 },
+      { disk: "sdb", mount: "/data", rotational: true, used: 98, size: 100 },
+      { disk: "", mount: "/remote", kind: "network", used: 100, size: 100 },
+    ],
+  } };
+  const readings = (disk, show) => model.barHighlightSignals("disks", snapshot,
+    { diskReadHighlight: 40 }, disk, show);
+  assert.equal(model.diskUsage(snapshot, "all").fraction, 0.33);
+  let state = model.advanceBarHighlights(null, readings("all", "both"), 0, 5);
+  state = model.advanceBarHighlights(state, readings("all", "both"), 5, 5);
+  assert.deepEqual(plain(state.signals.map(s => [s.series, s.target, s.level])),
+    [["space", "sda", 0], ["space", "sdb", 2], ["latency", "sda", 2], ["latency", "sdb", 1], ["read", "", 2]]);
+  assert.match(model.barHighlightText(state.signals[1]), /\/data used 98%/);
+  assert.equal(readings("sdb", "used").length, 1);
+  assert.equal(readings("missing", "both").length, 0);
+});
+
+test("highlight settings default to off and invalid threshold overrides fall back safely", () => {
+  assert.equal(model.flag({}, "highlightUsage"), false);
+  assert.equal(model.highlightLimits({ cpuHighlight: "95,85" }, "cpuHighlight"), null);
+  assert.equal(model.highlightLimits({ uploadHighlight: -1 }, "uploadHighlight"), null);
+  assert.deepEqual(plain(model.highlightLimits({ cpuHighlight: "80, 90" }, "cpuHighlight")), [80, 90]);
+  const signals = model.barHighlightSignals("memory", { mem: { total: 100, used: 84, cached: 20 } },
+    { memoryHighlight: "85,200" });
+  assert.deepEqual(plain(signals[0].limits), [85, 95]);
+  assert.equal(signals[0].value, 84);
+});

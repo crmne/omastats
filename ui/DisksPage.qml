@@ -37,6 +37,8 @@ Column {
   // The drive the page follows: one clicked here, else the Settings choice.
   // A click lasts while the panel stays open.
   property string picked: ""
+  readonly property string requestedDisk: host ? host.requestedDisk || "" : ""
+  onRequestedDiskChanged: picked = requestedDisk
   readonly property string source: Model.resolveDisk(snap, Model.settingValue(settings, "disksSource"))
   readonly property string selected: picked !== "" ? picked : source
   readonly property bool singleDisk: selected !== "all" && !!perDisk[selected]

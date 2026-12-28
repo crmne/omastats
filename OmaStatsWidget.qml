@@ -274,9 +274,22 @@ Panel {
   implicitWidth: (iconOnly ? iconButton.implicitWidth : readouts.implicitWidth) + Style.space(2)
   implicitHeight: vertical ? (iconOnly ? iconButton.implicitHeight : readouts.implicitHeight) : barSize
 
-  function onBarButton(id, button) {
-    if (button === Qt.LeftButton) toggleModule(id)
-    else if (button === Qt.RightButton && bar) bar.run("omarchy-launch-or-focus-tui btop")
+  property string requestedDisk: ""
+
+  function onBarButton(id, button, diskTarget) {
+    if (button === Qt.LeftButton) {
+      if (id === "disks" && diskTarget && panelTabs.indexOf("disks") !== -1) {
+        if (opened && currentTab === "disks" && requestedDisk !== diskTarget) {
+          requestedDisk = diskTarget
+          resetScroll()
+          return
+        }
+        requestedDisk = diskTarget
+      } else if (id === "disks" && (!opened || currentTab !== "disks")) {
+        requestedDisk = ""
+      }
+      toggleModule(id)
+    } else if (button === Qt.RightButton && bar) bar.run("omarchy-launch-or-focus-tui btop")
     else if (button === Qt.MiddleButton) refresh()
   }
 
@@ -287,6 +300,7 @@ Panel {
       service.setFocus(currentTab)
       tabCursor = -1
     } else {
+      requestedDisk = ""
       service.releaseDetail()
       service.setFocus("")
       searchActive = false
@@ -346,7 +360,7 @@ Panel {
         barSensors: root.barSensorIds
         settings: root.settings
         labelMode: root.barLabels
-        onActivated: function(id, button) { root.onBarButton(id, button) }
+        onActivated: function(id, button, diskTarget) { root.onBarButton(id, button, diskTarget) }
       }
     }
   }

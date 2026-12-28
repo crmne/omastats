@@ -48,6 +48,7 @@
       "memoryStyle": "pill",
       "disksStyle": "pill",
       "graphWidth": 36,
+      "highlightUsage": false,
       "temperatureUnit": "Celsius",
       "refreshSeconds": 1,
       "historySeconds": 240,
@@ -67,6 +68,13 @@
       "barLabels": "icon"
     },
     "schema": [
+      {
+        "key": "highlightUsage",
+        "type": "boolean",
+        "label": "Highlight high usage",
+        "description": "Tint CPU, memory, network and disk readouts when usage stays above their thresholds.",
+        "defaultValue": false
+      },
       {
         "key": "modules",
         "type": "string",
