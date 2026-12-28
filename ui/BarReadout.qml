@@ -448,8 +448,6 @@ WidgetButton {
         reserveText: String(item.reserve === undefined ? "" : item.reserve)
         fillColor: root.pillFill
         inkColor: root.pillInk
-        severity: root.pillSeverity
-        highlightsEnabled: root.highlightEnabled
         fontFamily: root.fontFamily
         inkHeight: Math.max(9, Style.bar.iconSize)
         iconLevel: item.level === undefined ? 1 : item.level
@@ -617,8 +615,6 @@ WidgetButton {
         verticalSecondary: String(item.vsecond || "")
         fillColor: root.pillFill
         inkColor: root.pillInk
-        severity: root.pillSeverity
-        highlightsEnabled: root.highlightEnabled
         fontFamily: root.fontFamily
         inkHeight: Math.max(9, Style.bar.iconSize)
         iconLevel: item.level === undefined ? 1 : item.level
