@@ -3,10 +3,10 @@
 A system monitor for the [Omarchy](https://omarchy.org) bar, in the spirit of
 Bjango's [iStat Menus](https://bjango.com/mac/istatmenus/): CPU, GPU, memory,
 disk, network, temperatures, fans, power and battery stats at a glance. Compact
-pill capsules, slim meters and live mini graphs sit in the bar; clicking one
-opens a panel with history graphs, ring gauges, sensors and the top processes,
-one tab per module. Everything it shows, in the bar and in the panel, is
-configurable from inside the panel.
+transparent pill readouts, slim meters and live mini graphs sit in the bar;
+clicking one opens a panel with history graphs, ring gauges, sensors and the
+top processes, one tab per module. Everything it shows, in the bar and in the
+panel, is configurable from inside the panel.
 
 OmaStats is an independent project and is not affiliated with Bjango.
 
@@ -237,8 +237,8 @@ Open the panel and click the gear at the right end of the tab strip (or press `s
   (**Minimal**: CPU and memory; **Standard**: CPU, memory, network and disks;
   **Everything**), or toggle individual readouts in the grid to choose exactly
   what appears. Enabled readouts can be
-  ordered with the arrows and each can pick its look: a **pill** (a rounded
-  capsule holding the module icon and figure), a **meter** (the icon beside a
+  ordered with the arrows and each can pick its look: a **pill** (the module
+  icon and figure grouped directly on the bar), a **meter** (the icon beside a
   slim capsule gauge, no digits; CPU, GPU, memory, disk capacity and battery
   charge), a mini history
   graph, a fullness ring, a figure, or a graph or ring with the figure. CPU
@@ -257,15 +257,15 @@ Open the panel and click the gear at the right end of the tab strip (or press `s
 
 **The bar is monochrome by default**, following the bar's foreground ink and a dimmer
 shade of it for paired series in pills, meters, icons, graphs, rings and
-labels. Pills invert the bar colors: the capsule takes the foreground and the
-icon and figure take the contrasting background, so they stay black and white
-in every theme and on transparent bars. Hover over a readout for the
-measurement. CPU and memory show the share of the last 10 seconds when at
-least one task was waiting (Linux PSI, 10% and 40%). Disk labels use mean
-request latency (20 and 80 ms, or 100 and 400 ms for rotating disks). All
-disks shows the worst grade, then the longest delay. GPU and VRAM use load and
-occupancy (85% and 95%). Network uses the busier direction of the default link
-(80% and 95% of its reported speed).
+labels. Pill readouts have a transparent background and draw their icon and
+figure directly in the bar ink, so they stay monochrome in every theme and on
+transparent bars. Hover over a readout for the measurement. CPU and memory
+show the share of the last 10 seconds when at least one task was waiting
+(Linux PSI, 10% and 40%). Disk labels use mean request latency (20 and 80 ms,
+or 100 and 400 ms for rotating disks). All disks shows the worst grade, then
+the longest delay. GPU and VRAM use load and occupancy (85% and 95%). Network
+uses the busier direction of the default link (80% and 95% of its reported
+speed).
 
 Enable **Highlight high usage** in **Settings → Bar** for amber warnings and
 red critical highlights. A reading has to stay high for five seconds. It
@@ -324,7 +324,7 @@ can be edited there by hand or through Setup → Plugins:
 | Key                       | Default                                   | Meaning                                                   |
 |---------------------------|-------------------------------------------|-----------------------------------------------------------|
 | `modules`                 | `cpu,memory,network,disks`                | Bar readouts, in order: `cpu gpu memory disks network sensors battery`. Empty shows a CPU icon that opens the panel. Settings → Bar offers Minimal (CPU, memory), Standard (CPU, memory, network, disks) and Everything presets |
-| `style`                   | `pill`                                    | Default look of a readout: `pill` (icon and figure in a capsule), `meter` (icon and slim gauge), `graph`, `ring`, `text`, `both` (graph and figure), `ring-text`, or the CPU and GPU wattage looks `pill-watts`, `watts` and `graph-watts`. Wattage folds to `text` on other modules, and `meter` folds to `text` where fullness has no meaning |
+| `style`                   | `pill`                                    | Default look of a readout: `pill` (transparent icon and figure), `meter` (icon and slim gauge), `graph`, `ring`, `text`, `both` (graph and figure), `ring-text`, or the CPU and GPU wattage looks `pill-watts`, `watts` and `graph-watts`. Wattage folds to `text` on other modules, and `meter` folds to `text` where fullness has no meaning |
 | `cpuStyle` … `batteryStyle` | CPU, GPU, memory and disks `pill`, others *(inherit)* | Per-module override of `style`. CPU and GPU also accept `pill-watts` (wattage pill), `watts` (wattage figure) and `graph-watts` (wattage history graph and figure). Until either is saved, the defaults shown apply; a bar whose `style` was saved before 1.8 keeps it for every module |
 | `tabs`                    | `cpu,gpu,memory,disks,network,sensors,power` | Tabs shown in the panel; `battery` reads as `power`  |
 | `graphWidth`              | `36`                                      | Width of each mini graph in the bar                       |
@@ -400,8 +400,8 @@ blue preferred) is the second, so user/system, upload/download and read/write
 always read as a pair in any theme. Warnings use the theme's yellow and red,
 and data keeps the theme palette and identity dots. The bar normally matches
 Omarchy's monochrome status icons. Its foreground and a dimmer shade form
-the pair for stacked graphs and mirrored traffic. Pills invert the bar
-foreground and background for their capsule fill and ink.
+the pair for stacked graphs and mirrored traffic. Pill readouts leave the bar
+background showing through, with their icon and figure in the foreground ink.
 
 The tab strip gives every module an equal slot, the settings gear included, so
 nothing shifts when you switch, and the panel sizes itself so every tab is
@@ -412,8 +412,9 @@ by graph, ring and figure readouts with the default `icon` labels.
 Abbreviations live only in the bar, where height is scarce: choosing `text`
 labels stacks the module's letters (CPU, MEM, DSK, NET) the way iStat Menus
 labels its menubar items, with consistent device-pixel spacing between letters
-on scaled displays. Pill ink is chosen for contrast against the capsule fill,
-so capsules remain legible in light, dark and transparent bars.
+on scaled displays. Transparent pill readouts keep the bar background visible
+and inherit the bar foreground, so they stay legible in light, dark and
+transparent bars.
 
 ## Packaging maintenance
 

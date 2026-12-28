@@ -93,7 +93,7 @@
         "key": "style",
         "type": "enum",
         "label": "Bar style",
-        "description": "Default look of each bar readout: pill (icon and figure in a capsule), meter (icon and slim gauge), graph, ring, figure (text), graph and figure (both), ring and figure (ring-text), or wattage (watts), graph and wattage (graph-watts), or a wattage pill (pill-watts) on CPU and GPU. The Settings page can override it per module.",
+        "description": "Default look of each bar readout: pill (icon and figure on a transparent background), meter (icon and slim gauge), graph, ring, figure (text), graph and figure (both), ring and figure (ring-text), or wattage (watts), graph and wattage (graph-watts), or a wattage pill (pill-watts) on CPU and GPU. The Settings page can override it per module.",
         "options": [
           "pill",
           "meter",

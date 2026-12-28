@@ -4,7 +4,7 @@ import qs.Commons as Commons
 import qs.Ui
 import "../Model.js" as Model
 
-// One module's compact readout in the bar: a pill capsule, a slim meter, a
+// One module's compact readout in the bar: a transparent pill, a slim meter, a
 // live mini graph, a ring, and a figure. Built on WidgetButton so it registers
 // as a bar click target and shares the bar's tooltip and hover conventions.
 WidgetButton {
@@ -427,7 +427,7 @@ WidgetButton {
     anchors.centerIn: parent
     spacing: root.pillMode || root.meterMode ? Style.space(3) : Style.space(4)
 
-    // Capsule readouts: one capsule per metric (or per selected sensor).
+    // Pill readouts: one group per metric (or per selected sensor).
     Repeater {
       model: !root.vertical && root.pillMode ? root.pillItems.length : 0
 
