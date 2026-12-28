@@ -35,8 +35,10 @@ Panel {
   readonly property var diskReadouts: Model.barDiskReadouts(service ? service.snapshot : null, settings)
   // Every readout switched off: the bar shows one CPU glyph that opens the panel.
   readonly property bool iconOnly: Model.barIconOnly(settings)
-  readonly property var barModules: {
-    if (iconOnly) return []
+  // Give the repeater a new model only when its entries change. Recreating
+  // the readouts on each snapshot would discard their highlight timers.
+  readonly property string barModuleEntries: {
+    if (iconOnly) return "[]"
     var out = []
     for (var i = 0; i < configuredModules.length; i++) {
       var id = configuredModules[i]
@@ -70,8 +72,10 @@ Panel {
       }
       out.push({ id: id, gpuId: "", disk: "", diskShow: "", label: "" })
     }
-    return out.length > 0 ? out : [{ id: "cpu", gpuId: "", disk: "", diskShow: "", label: "" }]
+    if (out.length === 0) out.push({ id: "cpu", gpuId: "", disk: "", diskShow: "", label: "" })
+    return JSON.stringify(out)
   }
+  readonly property var barModules: JSON.parse(barModuleEntries)
   readonly property var moduleTabs: Model.panelTabs(hasBattery, Model.settingValue(settings, "tabs"), hasGpu)
   readonly property var panelTabs: moduleTabs.concat(["settings"])
   readonly property color fg: Commons.Color.popups.text
@@ -279,12 +283,18 @@ Panel {
   function onBarButton(id, button, diskTarget) {
     if (button === Qt.LeftButton) {
       if (id === "disks" && diskTarget && panelTabs.indexOf("disks") !== -1) {
-        if (opened && currentTab === "disks" && requestedDisk !== diskTarget) {
+        if (opened && currentTab === "disks") {
+          var page = pageLoader.item
+          if (!page || page.selected !== diskTarget) {
+            requestedDisk = diskTarget
+            // Selecting a disk in the page can leave the request unchanged.
+            if (page) page.picked = diskTarget
+            resetScroll()
+            return
+          }
+        } else {
           requestedDisk = diskTarget
-          resetScroll()
-          return
         }
-        requestedDisk = diskTarget
       } else if (id === "disks" && (!opened || currentTab !== "disks")) {
         requestedDisk = ""
       }
@@ -294,13 +304,13 @@ Panel {
   }
 
   onOpenedChanged: {
+    if (!opened) requestedDisk = ""
     if (!service) return
     if (opened) {
       service.acquireDetail()
       service.setFocus(currentTab)
       tabCursor = -1
     } else {
-      requestedDisk = ""
       service.releaseDetail()
       service.setFocus("")
       searchActive = false

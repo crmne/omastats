@@ -349,7 +349,7 @@ Column {
         }
 
         Dropdown {
-          visible: moduleRow.def.graph === true || moduleRow.def.ring === true
+          visible: options.length > 1
           x: Style.space(12)
           width: parent.width - x
           label: "Look"

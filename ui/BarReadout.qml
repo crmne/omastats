@@ -293,6 +293,8 @@ WidgetButton {
           verticalSecondary = ready ? Model.compactRate(diskWrite) : ""
         } else {
           verticalText = ready ? Model.percentText(ringValue * 100) : "…"
+          if (ready && diskShow === "both")
+            verticalSecondary = Model.compactRate(diskRead) + "\n" + Model.compactRate(diskWrite)
         }
       }
       return [{

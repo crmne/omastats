@@ -241,11 +241,12 @@ Open the panel and click the gear at the right end of the tab strip (or press `s
   and GPU also offer a wattage pill, wattage alone, or a wattage history graph
   with the wattage figure. Disks get a readout for each device you tick (or all
   disks together), each showing read/write speed, space used, or both; the
-  Sensors readout shows whichever temperatures and fans you tick. GPU memory
-  can get its own VRAM readout beside each selected GPU, drawn in the GPU
-  readout's look. On a vertical bar each readout stacks its label or pill,
+  Sensors readout shows whichever temperatures and fans you tick, in a pill
+  or as a figure. GPU memory can get its own VRAM readout beside each selected
+  GPU, drawn in the GPU readout's look. On a vertical bar each readout stacks its label or pill,
   picture and figure down the bar; network and disk speeds show one rate per
-  line, shaded like their half of the graph.
+  line, shaded like their half of the graph. A disk pill set to show both
+  space and speed lists the percentage used, then read and write speeds.
 - **Panel**: choose which tabs appear and which sections each page shows.
 - **General**: temperature unit, GPU tab utilization colors, refresh interval
   (0.1 s to 10 s), history span (30 s to 1 h, in steps such as 4, 10 and 30
@@ -277,9 +278,10 @@ highlight to see which reading triggered it and at what threshold.
 Memory usage accounts for available, reclaimable memory. Disk space
 highlights check each mounted volume in the readout, so a nearly full volume
 can stand out even when the combined percentage is low. Click a highlighted
-disk readout to open the affected drive when it can be identified. Disk speed
-readouts highlight sustained latency. **Customize thresholds** also lets you
-set separate download, upload, read and write rate limits in MiB/s. A custom
+disk readout to open the affected drive when it can be identified. If the
+Disks tab already shows that drive, clicking the readout closes the panel.
+Disk speed readouts highlight sustained latency. **Customize thresholds**
+also lets you set separate download, upload, read and write rate limits in MiB/s. A custom
 rate sets the critical limit, with warning at 80% of that rate. If the
 sampler cannot report a link speed, set a rate limit to highlight that
 direction.

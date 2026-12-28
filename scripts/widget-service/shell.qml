@@ -12,6 +12,24 @@ ShellRoot {
 
   property var service: null
   property var decoy: null
+  property int sampleTime: 0
+
+  function findItem(parent, matches) {
+    if (matches(parent)) return parent
+    for (var child of parent.children) {
+      var found = findItem(child, matches)
+      if (found) return found
+    }
+    return null
+  }
+
+  function sample() {
+    shell.decoy.snapshot = {
+      t: ++shell.sampleTime, interval: 1, cpu: { total: 98 },
+      disks: { read: 1048576, write: 2048, perDisk: { sda: {}, sdb: {} },
+        volumes: [{ disk: "sda", mount: "/", used: 42, size: 100 }] }
+    }
+  }
 
   function check(name, ok) { console.log("OMASTATS-TEST " + JSON.stringify({ name: name, ok: !!ok })) }
 
@@ -31,7 +49,7 @@ ShellRoot {
   }
   TestBar { id: replacementBar; shell: serviceless }
   TestBar { id: secondBar; shell: serviceless }
-  TestBar { id: builtInBar; shell: hosted }
+  TestBar { id: builtInBar; shell: hosted; vertical: true }
 
   Component { id: serviceComponent; Plugin.OmaStatsService {} }
   // Just enough of a service to be told apart from the real one.
@@ -42,6 +60,13 @@ ShellRoot {
       property var history: Model.emptyHistory()
       property bool ready: false
       property var savedBarConfig: null
+      property color series1: "white"
+      property color series2: "gray"
+      property color warn: "orange"
+      property color danger: "red"
+      function acquireDetail() {}
+      function releaseDetail() {}
+      function setFocus(tab) {}
       function registerSettings(key, settings) {}
       function unregisterSettings(key) {}
       function registerInstance(item) {}
@@ -51,7 +76,7 @@ ShellRoot {
 
   FloatingWindow {
     implicitWidth: 800
-    implicitHeight: 100
+    implicitHeight: 340
     Row {
       height: 26
       Plugin.OmaStatsWidget { id: widget; bar: replacementBar }
@@ -59,7 +84,10 @@ ShellRoot {
       Loader {
         id: builtIn
         active: false
-        sourceComponent: Plugin.OmaStatsWidget { bar: builtInBar }
+        sourceComponent: Plugin.OmaStatsWidget {
+          bar: builtInBar
+          settings: ({ highlightUsage: true, barDisks: "all:both" })
+        }
       }
     }
   }
@@ -68,6 +96,13 @@ ShellRoot {
   property int step: 0
   property int waited: 0
   readonly property var steps: [
+    { name: "closing a disk panel without a service clears the target",
+      ok: function() {
+        widget.onBarButton("disks", Qt.LeftButton, "sda")
+        var opened = widget.opened && widget.requestedDisk === "sda"
+        widget.close()
+        return opened && widget.requestedDisk === ""
+      }, then: function() {} },
     { name: "a replacement bar's serviceFor finds nothing",
       ok: function() { return serviceless.serviceFor("crmne.omastats") === null && widget.service === null },
       then: function() { shell.service = serviceComponent.createObject(null) } },
@@ -90,6 +125,52 @@ ShellRoot {
       then: function() { shell.decoy = decoyComponent.createObject(null); builtIn.active = true } },
     { name: "the built-in bar's own lookup comes first",
       ok: function() { return !!builtIn.item && builtIn.item.service === shell.decoy },
+      then: function() { shell.decoy.ready = true; shell.sample() } },
+    { name: "Standard view keeps its readouts long enough to show critical usage",
+      ok: function() {
+        var cpu = shell.findItem(builtIn.item, item => item.module === "cpu")
+        if (cpu && cpu.pillSeverity === 2) return true
+        if (shell.waited % 1000 === 0) shell.sample()
+        return false
+      },
+      then: function() {} },
+    { name: "vertical disk pills include capacity and both rates in Both mode",
+      ok: function() {
+        var disk = shell.findItem(builtIn.item, item => item.module === "disks")
+        if (!disk) return false
+        var pill = shell.findItem(disk, item => item.vertical && item.verticalSecondary !== undefined)
+        if (!pill || pill.verticalText !== "42%") return false
+        var rates = shell.findItem(pill, item => item.text === "1.0M\n2K" && item.lineCount === 2)
+        return rates && rates.visible
+      },
+      then: function() { builtIn.item.onBarButton("disks", Qt.LeftButton, "sda") } },
+    { name: "clicking the previous disk target selects it again after a manual selection",
+      ok: function() {
+        var page = shell.findItem(builtIn.item, item => item.picked !== undefined)
+        if (!page || page.selected !== "sda") return false
+        page.select("sdb")
+        if (page.selected !== "sdb") return false
+        builtIn.item.onBarButton("disks", Qt.LeftButton, "sda")
+        return builtIn.item.opened && page.selected === "sda"
+      },
+      then: function() {} },
+    { name: "clicking the displayed disk closes the panel",
+      ok: function() {
+        builtIn.item.onBarButton("disks", Qt.LeftButton, "sda")
+        return !builtIn.item.opened
+      },
+      then: function() {
+        builtIn.item.settings = { modules: "sensors" }
+        builtIn.item.showTab("settings")
+        builtIn.item.open()
+      } },
+    { name: "Sensors shows the Look control with Pill and Figure options",
+      ok: function() {
+        var row = shell.findItem(builtIn.item, item => item.moduleId === "sensors")
+        if (!row) return false
+        var look = shell.findItem(row, item => item.label === "Look")
+        return look && look.visible && look.options.map(option => option.label).join(",") === "Pill,Figure"
+      },
       then: function() {} }
   ]
 
