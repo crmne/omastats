@@ -642,10 +642,16 @@ function barHighlightSignals(module, snapshot, settings, disk, diskShow) {
         var drive = drives[name]
         var rotational = volumes.some(function(volume) { return volume.disk === name && volume.rotational })
         var warning = rotational ? 100 : 20
-        // An idle drive has no request to time.
+        // An idle drive has no request to time; a busy drive with no
+        // completed requests produces an unavailable sample.
         var latency = drive.latency == null && drive.busy === 0 ? 0 : drive.latency
-        add("latency:" + diskId(snapshot, name), "latency", name + " request latency", latency,
-          [warning, warning * 4], "latency", name)
+        if (latency == null) {
+          signals.push({ id: "latency:" + diskId(snapshot, name), series: "latency", label: name + " request latency",
+            value: null, available: false, limits: [warning, warning * 4], format: "latency", target: name })
+        } else {
+          add("latency:" + diskId(snapshot, name), "latency", name + " request latency", latency,
+            [warning, warning * 4], "latency", name)
+        }
       })
       var source = disk === "all" ? disks : drives[disk]
       var readLimit = limits("diskReadHighlight"), writeLimit = limits("diskWriteHighlight")
@@ -664,11 +670,16 @@ function barHighlightSignals(module, snapshot, settings, disk, diskShow) {
 function advanceBarHighlights(previous, signals, now, interval) {
   var gap = previous ? now - previous.time : 0
   var prior = previous && gap >= 0 && gap <= Math.max(0.5, interval * 2.5) ? previous.signals : []
-  var next = signals.map(function(signal) {
+  var next = []
+  signals.forEach(function(signal) {
     var old = prior.find(function(item) {
       return item.id === signal.id && item.format === signal.format
         && item.limits[0] === signal.limits[0] && item.limits[1] === signal.limits[1]
     })
+    if (signal.available === false) {
+      if (old) next.push(Object.assign({}, old, { value: null, available: false }))
+      return
+    }
     var bands = signal.limits.map(function(limit, index) {
       var band = old ? old.bands[index] : { active: false, since: null }
       var changing = band.active ? signal.value < limit * 0.95 : signal.value >= limit
@@ -679,7 +690,7 @@ function advanceBarHighlights(previous, signals, now, interval) {
       return { active: band.active, since: since }
     })
     var level = bands[1].active ? 2 : (bands[0].active ? 1 : 0)
-    return Object.assign({}, signal, { bands: bands, level: level })
+    next.push(Object.assign({}, signal, { bands: bands, level: level }))
   })
   return { time: now, signals: next }
 }
@@ -691,7 +702,10 @@ function barHighlightText(signal) {
     return Number(value.toFixed(1)) + "%"
   }
   var limit = format(signal.limits[signal.level - 1])
-  return (signal.level === 2 ? "Critical" : "Warning") + " · " + signal.label + " " + format(signal.value) + " · threshold " + limit
+  var reading = signal.available === false || signal.value === null || signal.value === undefined
+    ? "unavailable"
+    : format(signal.value)
+  return (signal.level === 2 ? "Critical" : "Warning") + " · " + signal.label + " " + reading + " · threshold " + limit
 }
 
 // Saved disk and sensor choices rewritten to the identities the sampler

@@ -127,7 +127,7 @@ function pathFor(stat) {
         rr(3, 6.9, 12.4, 2.5, 1.25),
         polygon([[14, 4.5], [21, 8.15], [14, 11.8]]),
         rr(8.6, 14.6, 12.4, 2.5, 1.25),
-        polygon([[10, 12.2], [3, 15.85], [10, 19.5]])
+        polygon([[10, 19.5], [3, 15.85], [10, 12.2]])
       ].join(" ")
 
     // Thermometer: solid stem running into a bulb.

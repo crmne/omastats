@@ -131,6 +131,7 @@ WidgetButton {
     return "cpu"
   }
   readonly property string pillIconStat: pillMode && wattMode ? "power" : moduleIconStat
+  readonly property real moduleIconLevel: module === "battery" && battery ? Model.num(battery.percent) / 100 : 1
 
   readonly property bool highlightEnabled: Model.flag(settings, "highlightUsage")
     && (module === "cpu" || module === "memory" || module === "network" || isDisk)
@@ -284,6 +285,9 @@ WidgetButton {
         if (diskShow === "speed") {
           verticalText = ready ? Model.compactRate(diskRead) : "…"
           verticalSecondary = ready ? Model.compactRate(diskWrite) : ""
+        } else if (diskShow === "both") {
+          verticalText = ready ? Model.percentText(ringValue * 100) : "…"
+          verticalSecondary = ready ? Model.compactRate(diskRead) + " " + Model.compactRate(diskWrite) : ""
         } else {
           verticalText = ready ? Model.percentText(ringValue * 100) : "…"
         }
@@ -294,7 +298,7 @@ WidgetButton {
         reserve: module === "disks" && diskShow !== "used" ? pillReserveText : "",
         vtext: verticalText,
         vsecond: verticalSecondary,
-        level: module === "battery" && battery ? Model.num(battery.percent) / 100 : 1
+        level: moduleIconLevel
       }]
     }
     var out = []
@@ -465,6 +469,7 @@ WidgetButton {
       stat: root.moduleIconStat
       color: root.labelColor
       inkHeight: Math.max(9, Style.bar.iconSize)
+      level: root.moduleIconLevel
       anchors.verticalCenter: parent.verticalCenter
     }
 
@@ -746,6 +751,7 @@ WidgetButton {
       stat: root.moduleIconStat
       color: root.labelColor
       inkHeight: Math.max(9, Style.bar.iconSize)
+      level: root.moduleIconLevel
     }
   }
 

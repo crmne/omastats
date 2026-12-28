@@ -1026,6 +1026,46 @@ test("disk highlights identify a full volume and use separate disk latency and r
   assert.equal(readings("missing", "both").length, 0);
 });
 
+test("busy disk with unavailable latency preserves active highlight state without inventing a warning", () => {
+  const reading = (latency, busy) => model.barHighlightSignals(
+    "disks",
+    { disks: { perDisk: { nvme0n1: { latency, busy } }, volumes: [] } },
+    {}, "nvme0n1", "speed"
+  );
+
+  // Without a prior highlight, an unavailable busy-disk sample creates no warning.
+  let fresh = model.advanceBarHighlights(null, reading(null, 100), 0, 1);
+  assert.equal(fresh.signals.length, 0);
+
+  // Activate a critical latency highlight, then hold through busy null-latency samples.
+  let state = model.advanceBarHighlights(null, reading(90, 100), 0, 1);
+  for (let t = 1; t <= 5; t++) state = model.advanceBarHighlights(state, reading(90, 100), t, 1);
+  assert.equal(state.signals[0].level, 2);
+
+  state = model.advanceBarHighlights(state, reading(null, 100), 6, 1);
+  assert.equal(state.signals[0].level, 2);
+  assert.equal(state.signals[0].available, false);
+  assert.match(model.barHighlightText(state.signals[0]), /Critical.*unavailable.*80 ms/);
+
+  state = model.advanceBarHighlights(state, reading(null, 100), 7, 1);
+  assert.equal(state.signals[0].level, 2);
+
+  // Valid low samples recover after the sustained 3-second clear window.
+  for (let t = 8; t <= 10; t++) {
+    state = model.advanceBarHighlights(state, reading(10, 20), t, 1);
+    assert.equal(state.signals[0].level, 2);
+  }
+  state = model.advanceBarHighlights(state, reading(10, 20), 11, 1);
+  assert.equal(state.signals[0].level, 0);
+
+  // Pending activation state is also preserved across an unavailable sample.
+  let pending = model.advanceBarHighlights(null, reading(90, 100), 0, 1);
+  const since = pending.signals[0].bands[1].since;
+  pending = model.advanceBarHighlights(pending, reading(null, 100), 1, 1);
+  assert.equal(pending.signals[0].level, 0);
+  assert.equal(pending.signals[0].bands[1].since, since);
+});
+
 test("highlight settings default to off and invalid threshold overrides fall back safely", () => {
   assert.equal(model.flag({}, "highlightUsage"), false);
   assert.equal(model.highlightLimits({ cpuHighlight: "95,85" }, "cpuHighlight"), null);

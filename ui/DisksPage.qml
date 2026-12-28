@@ -67,7 +67,9 @@ Column {
   }
 
   function select(key) {
-    picked = selected === key ? "all" : key
+    var next = selected === key ? "all" : key
+    picked = next
+    if (host && typeof host.requestedDisk !== "undefined") host.requestedDisk = next
   }
 
   function openVolume(mount) {

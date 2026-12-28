@@ -33,6 +33,7 @@ Item {
     stat: root.stat
     color: root.color
     inkHeight: root.inkHeight
+    level: root.ratio
     x: root.vertical ? (root.width - width) / 2 : 0
     y: root.vertical ? 0 : (root.height - height) / 2
   }
