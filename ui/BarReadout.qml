@@ -141,15 +141,8 @@ WidgetButton {
     }) : []
   readonly property bool lightPill: foreground.hslLightness > 0.58
   readonly property int pillSeverity: highlightLevel()
-  readonly property color pillFill: pillSeverity === 0 ? foreground
-    : lightPill ? (pillSeverity === 2 ? "#edb1b5" : "#e8c78f")
-      : (pillSeverity === 2 ? "#75353d" : "#63491e")
-  readonly property color pillInk: {
-    var bg = Commons.Color.background
-    if (pillSeverity > 0) return lightPill ? "#231719" : "#fff8f4"
-    if (lightPill) return bg.hslLightness < 0.35 ? bg : Qt.rgba(0.06, 0.07, 0.09, 1)
-    return bg.hslLightness > 0.65 ? bg : Qt.rgba(0.96, 0.97, 0.98, 1)
-  }
+  readonly property color pillFill: "transparent"
+  readonly property color pillInk: highlightInk(pillSeverity)
   readonly property color gaugeColor: percentageColor
 
   function sampleHighlights() {

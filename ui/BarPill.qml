@@ -2,7 +2,8 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 
-// A compact capsule holding a module icon and its figure.
+// A compact bar readout holding a module icon and its figure on a transparent
+// background.
 Item {
   id: root
 
@@ -11,8 +12,8 @@ Item {
   property string reserveText: ""
   property string verticalText: ""
   property string verticalSecondary: ""
-  property color fillColor: Commons.Color.foreground
-  property color inkColor: Commons.Color.background
+  property color fillColor: "transparent"
+  property color inkColor: Commons.Color.foreground
   property string fontFamily: Style.font.family
   property int barSize: Style.bar.sizeHorizontal
   property real inkHeight: Style.bar.iconSize
@@ -60,10 +61,9 @@ Item {
     height: root.vertical ? root.implicitHeight : root.pillHeight
     radius: Math.min(width, height) / 2
     color: root.fillColor
-    border.width: 1
-    border.color: Util.alpha(root.inkColor, root.hovered ? 0.28 : 0.12)
+    border.width: 0
+    border.color: "transparent"
     antialiasing: true
-    Behavior on color { ColorAnimation { duration: Style.duration(180) } }
 
     Row {
       id: row
