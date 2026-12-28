@@ -41,7 +41,7 @@
     "allowMultiple": true,
     "defaultSection": "right",
     "defaults": {
-      "modules": "cpu,memory,network,gpu,disks",
+      "modules": "cpu,memory,network,disks",
       "style": "pill",
       "cpuStyle": "pill",
       "gpuStyle": "pill",
@@ -71,8 +71,8 @@
         "key": "modules",
         "type": "string",
         "label": "Bar modules",
-        "description": "Comma-separated, in order: cpu, gpu, memory, disks, network, sensors, battery. Battery and GPU only appear when present; gpu expands to one readout per GPU picked in barGpus.",
-        "defaultValue": "cpu,memory,network,gpu,disks"
+        "description": "Comma-separated, in order: cpu, gpu, memory, disks, network, sensors, battery. Battery and GPU only appear when present; gpu expands to one readout per GPU picked in barGpus. Presets in the Settings page: Minimal (CPU, Memory), Standard (CPU, Memory, Network, Disks), Everything.",
+        "defaultValue": "cpu,memory,network,disks"
       },
       {
         "key": "tabs",

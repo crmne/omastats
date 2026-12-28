@@ -317,9 +317,7 @@ ShellRoot {
             height: parent.height
             bar: fakeBar
             settings: ({
-              id: "crmne.omastats",
-              modules: "cpu,gpu,memory,network,disks,sensors",
-              barSensors: "cpu"
+              id: "crmne.omastats"
             })
           }
 

@@ -595,8 +595,9 @@ test("an integrated GPU still stands for GPU when it is the only one", () => {
   assert.equal(model.fanParts({ percent: 0 }).value, "Off");
 });
 
-test("a fresh bar draws every module as a pill", () => {
-  assert.deepEqual(plain(model.parseModules(model.SETTINGS.modules)), ["cpu", "memory", "network", "gpu", "disks"]);
+test("a fresh bar draws the standard view and every module as a pill", () => {
+  assert.deepEqual(plain(model.parseModules(model.SETTINGS.modules)), ["cpu", "memory", "network", "disks"]);
+  assert.equal(model.barPreset(model.SETTINGS.modules), "standard");
   const looks = ["cpu", "memory", "network", "gpu", "disks", "sensors", "battery"].map(id => model.moduleStyle({}, id));
   assert.deepEqual(looks, ["pill", "pill", "pill", "pill", "pill", "pill", "pill"]);
   assert.equal(model.SETTINGS.barLabels, "icon");
@@ -643,6 +644,22 @@ test("pill, meter and wattage pill looks choose and fold by module", () => {
   assert.equal(model.moduleStyle({ cpuStyle: "pill-watts" }, "cpu"), "pill-watts");
   assert.equal(model.moduleStyle({ style: "pill-watts" }, "memory"), "pill");
   assert.equal(model.moduleStyle({ style: "meter" }, "network"), "text");
+});
+
+test("bar view presets match module sets and resolve to their lists", () => {
+  assert.deepEqual(plain(model.BAR_PRESETS).map(p => p.id), ["minimal", "standard", "everything"]);
+  assert.equal(model.barPreset("cpu,memory"), "minimal");
+  assert.equal(model.barPreset("memory,cpu"), "minimal");
+  assert.equal(model.barPreset("cpu,memory,network,disks"), "standard");
+  assert.equal(model.barPreset("cpu,gpu,memory,disks,network,sensors,battery"), "everything");
+  assert.equal(model.barPreset("cpu"), "custom");
+  assert.equal(model.barPreset("cpu,memory,network,gpu,disks"), "custom");
+  assert.equal(model.barPreset(""), "custom");
+  assert.equal(model.presetModules("minimal"), "cpu,memory");
+  assert.equal(model.presetModules("standard"), "cpu,memory,network,disks");
+  assert.equal(model.presetModules("everything"), "cpu,gpu,memory,disks,network,sensors,battery");
+  assert.equal(model.presetModules("custom"), "");
+  assert.equal(model.presetModules("nope"), "");
 });
 
 test("the bar shows discrete GPUs unless told otherwise", () => {

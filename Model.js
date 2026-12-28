@@ -25,7 +25,7 @@ var PANEL_TABS = ["cpu", "gpu", "memory", "disks", "network", "sensors", "power"
 // fall back to "style" when empty. Their defaults apply only to an entry
 // that has saved neither, so a bar styled before 1.8 keeps its look.
 var SETTINGS = {
-  modules: "cpu,memory,network,gpu,disks",
+  modules: "cpu,memory,network,disks",
   style: "pill",
   cpuStyle: "pill", gpuStyle: "pill", memoryStyle: "pill", disksStyle: "pill", networkStyle: "", sensorsStyle: "", batteryStyle: "",
   graphWidth: 36,
@@ -87,6 +87,34 @@ var PANEL_SECTIONS = {
 
 // Multiple-choice options per page, shown after that page's toggles.
 var PANEL_CHOICES = {}
+
+// Ready-made bar views offered by the Settings page. "Everything" includes
+// modules that only exist on some machines; the bar filters them as usual.
+var BAR_PRESETS = [
+  { id: "minimal", label: "Minimal", modules: "cpu,memory" },
+  { id: "standard", label: "Standard", modules: "cpu,memory,network,disks" },
+  { id: "everything", label: "Everything", modules: "cpu,gpu,memory,disks,network,sensors,battery" }
+]
+
+// Which preset a module list matches, or "custom" for any other subset/order.
+function barPreset(modules) {
+  var list = parseModules(modules).sort()
+  for (var i = 0; i < BAR_PRESETS.length; i++) {
+    var preset = parseModules(BAR_PRESETS[i].modules).sort()
+    if (preset.length === list.length) {
+      var same = true
+      for (var j = 0; j < preset.length; j++) if (preset[j] !== list[j]) { same = false; break }
+      if (same) return BAR_PRESETS[i].id
+    }
+  }
+  return "custom"
+}
+
+// Module list for a named view, or "" when the id is unknown or custom.
+function presetModules(id) {
+  for (var i = 0; i < BAR_PRESETS.length; i++) if (BAR_PRESETS[i].id === id) return BAR_PRESETS[i].modules
+  return ""
+}
 
 // Sampling intervals offered by the Settings page, in seconds.
 var REFRESH_STOPS = [0.1, 0.2, 0.5, 1, 2, 5, 10]

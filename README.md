@@ -10,7 +10,7 @@ configurable from inside the panel.
 
 OmaStats is an independent project and is not affiliated with Bjango.
 
-![OmaStats in the Omarchy bar with CPU, GPU, memory, network, disk and temperature readouts, and the CPU panel open beneath them, using synthetic demo data](preview.png)
+![OmaStats in the Omarchy bar with monochrome CPU, memory, network and disk pills, and the CPU panel open beneath them, using synthetic demo data](preview.png)
 
 ![The monochrome bar readouts in the Tokyo Night, Ristretto, Gruvbox and Catppuccin Latte themes, enlarged: each follows its theme's bar foreground ink](preview-bar.png)
 
@@ -230,10 +230,13 @@ x86-64); `make verify-arm64` does the same for the portable ARM64 build.
 
 Open the panel and click the gear at the right end of the tab strip (or press `s`).
 
-- **Bar**: switch each module's readout on or off, order them with the arrows,
-  and pick each one's look: a **pill** (a rounded capsule holding the module
-  icon and figure), a **meter** (the icon beside a slim capsule gauge, no
-  digits; CPU, GPU, memory, disk capacity and battery charge), a mini history
+- **Bar**: pick a **View** preset (**Minimal**: CPU and memory; **Standard**:
+  CPU, memory, network and disks; **Everything**), or toggle individual
+  readouts in the grid to choose exactly what appears. Enabled readouts can be
+  ordered with the arrows and each can pick its look: a **pill** (a rounded
+  capsule holding the module icon and figure), a **meter** (the icon beside a
+  slim capsule gauge, no digits; CPU, GPU, memory, disk capacity and battery
+  charge), a mini history
   graph, a fullness ring, a figure, or a graph or ring with the figure. CPU
   and GPU also offer a wattage pill, wattage alone, or a wattage history graph
   with the wattage figure. Disks get a readout for each device you tick (or all
@@ -296,7 +299,7 @@ can be edited there by hand or through Setup → Plugins:
 
 | Key                       | Default                                   | Meaning                                                   |
 |---------------------------|-------------------------------------------|-----------------------------------------------------------|
-| `modules`                 | `cpu,memory,network,gpu,disks`            | Bar readouts, in order: `cpu gpu memory disks network sensors battery`. Empty shows a CPU icon that opens the panel |
+| `modules`                 | `cpu,memory,network,disks`                | Bar readouts, in order: `cpu gpu memory disks network sensors battery`. Empty shows a CPU icon that opens the panel. Settings → Bar offers Minimal (CPU, memory), Standard (CPU, memory, network, disks) and Everything presets |
 | `style`                   | `pill`                                    | Default look of a readout: `pill` (icon and figure in a capsule), `meter` (icon and slim gauge), `graph`, `ring`, `text`, `both` (graph and figure), `ring-text`, or the CPU and GPU wattage looks `pill-watts`, `watts` and `graph-watts`. Wattage folds to `text` on other modules, and `meter` folds to `text` where fullness has no meaning |
 | `cpuStyle` … `batteryStyle` | CPU, GPU, memory and disks `pill`, others *(inherit)* | Per-module override of `style`. CPU and GPU also accept `pill-watts` (wattage pill), `watts` (wattage figure) and `graph-watts` (wattage history graph and figure). Until either is saved, the defaults shown apply; a bar whose `style` was saved before 1.8 keeps it for every module |
 | `tabs`                    | `cpu,gpu,memory,disks,network,sensors,power` | Tabs shown in the panel; `battery` reads as `power`  |

@@ -36,13 +36,13 @@ Column {
     }
     return out
   }
-  // Enabled readouts first, in bar order, then the rest in canonical order.
-  readonly property var orderedModules: {
+  // Enabled readouts in bar order, without modules this machine lacks.
+  readonly property var shownModules: {
     var out = []
     for (var i = 0; i < barModules.length; i++) if (availableModules.indexOf(barModules[i]) !== -1) out.push(barModules[i])
-    for (var j = 0; j < availableModules.length; j++) if (out.indexOf(availableModules[j]) === -1) out.push(availableModules[j])
     return out
   }
+  readonly property string viewPreset: Model.barPreset(Model.settingValue(settings, "modules"))
   readonly property var pages: {
     var out = []
     for (var i = 0; i < Model.PANEL_TABS.length; i++) {
@@ -177,7 +177,7 @@ Column {
     Text {
       textFormat: Text.PlainText
       width: parent.width
-      text: "Readouts shown in the bar, in this order. Each can show a compact pill, a slim meter, a mini graph, a ring, a figure, or a combination. With every readout off, the bar shows just a CPU icon."
+      text: "Choose what to show in the bar: pick a preset view or toggle the readouts you want. Each readout can be a compact pill, a slim meter, a mini graph, a ring, a figure, or a combination. With every readout off, the bar shows just a CPU icon."
       color: root.foreground
       opacity: 0.55
       font.family: root.fontFamily
@@ -185,16 +185,59 @@ Column {
       wrapMode: Text.WordWrap
     }
 
+    ChoiceRow {
+      label: root.viewPreset === "custom" ? "View · custom" : "View"
+      options: [
+        { value: "minimal", label: "Minimal" },
+        { value: "standard", label: "Standard" },
+        { value: "everything", label: "Everything" }
+      ]
+      value: root.viewPreset
+      onChanged: function(value) {
+        var modules = Model.presetModules(value)
+        if (modules !== "") root.set("modules", modules)
+      }
+    }
+
+    Text {
+      textFormat: Text.PlainText
+      width: parent.width
+      text: "Shown in the bar"
+      color: root.foreground
+      opacity: 0.55
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.caption
+    }
+
+    Grid {
+      id: viewGrid
+      width: parent.width
+      columns: 3
+      columnSpacing: Style.space(6)
+      rowSpacing: Style.space(6)
+
+      Repeater {
+        model: root.availableModules
+
+        delegate: ViewChip {
+          required property string modelData
+          width: (viewGrid.width - viewGrid.columnSpacing * (viewGrid.columns - 1)) / viewGrid.columns
+          label: Model.moduleDef(modelData).label
+          selected: root.barModules.indexOf(modelData) !== -1
+          onToggled: root.setModuleEnabled(modelData, !selected)
+        }
+      }
+    }
+
     Repeater {
-      model: root.orderedModules.length
+      model: root.shownModules.length
 
       delegate: Column {
         id: moduleRow
         required property int index
-        readonly property string moduleId: String(root.orderedModules[index] || "")
+        readonly property string moduleId: String(root.shownModules[index] || "")
         readonly property var def: Model.moduleDef(moduleId)
-        readonly property int position: root.barModules.indexOf(moduleId)
-        readonly property bool enabled: position !== -1
+        readonly property int position: index
 
         width: parent.width
         spacing: Style.space(4)
@@ -204,29 +247,17 @@ Column {
           width: parent.width
           height: Style.space(26)
 
-          ToggleSwitch {
-            id: moduleSwitch
-            anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
-            checked: moduleRow.enabled
-            trackHeight: Style.space(18)
-            foreground: root.foreground
-            onToggled: root.setModuleEnabled(moduleRow.moduleId, !moduleRow.enabled)
-          }
-
           Text {
             textFormat: Text.PlainText
-            anchors.left: moduleSwitch.right
-            anchors.leftMargin: Style.space(12)
+            anchors.left: parent.left
             anchors.right: reorder.left
             anchors.rightMargin: Style.space(8)
             anchors.verticalCenter: parent.verticalCenter
             text: moduleRow.def.label
             color: root.foreground
-            opacity: moduleRow.enabled ? 1 : 0.5
             font.family: root.fontFamily
             font.pixelSize: Style.font.body
-            font.bold: moduleRow.enabled
+            font.bold: true
             elide: Text.ElideRight
           }
 
@@ -235,7 +266,6 @@ Column {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(2)
-            visible: moduleRow.enabled
 
             PanelActionButton {
               iconText: "󰁝"
@@ -250,7 +280,7 @@ Column {
             PanelActionButton {
               iconText: "󰁅"
               tooltipText: "Move right in the bar"
-              enabled: moduleRow.position < root.barModules.length - 1
+              enabled: moduleRow.position < root.shownModules.length - 1
               foreground: root.foreground
               fontFamily: root.fontFamily
               size: Style.space(22)
@@ -260,8 +290,8 @@ Column {
         }
 
         Dropdown {
-          visible: moduleRow.enabled && (moduleRow.def.graph === true || moduleRow.def.ring === true)
-          x: Style.space(12) + moduleSwitch.width + Style.space(12)
+          visible: moduleRow.def.graph === true || moduleRow.def.ring === true
+          x: Style.space(12)
           width: parent.width - x
           label: "Look"
           options: Model.styleOptions(moduleRow.moduleId)
@@ -277,9 +307,9 @@ Column {
         }
 
         FlagRow {
-          visible: moduleRow.enabled && moduleRow.moduleId === "gpu" && root.gpuOptions.some(function(gpu) { return Model.gpuMemoryPercent(gpu) !== null })
+          visible: moduleRow.moduleId === "gpu" && root.gpuOptions.some(function(gpu) { return Model.gpuMemoryPercent(gpu) !== null })
           label: "Show VRAM in bar"
-          indent: Style.space(12) + moduleSwitch.width + Style.space(12)
+          indent: Style.space(12)
           checked: Model.flag(root.settings, "showGpuMemory")
           onToggled: root.set("showGpuMemory", !checked)
         }
@@ -287,8 +317,8 @@ Column {
         // Disks: a readout per device picked here, each showing transfer
         // speed, space used, or both.
         Column {
-          visible: moduleRow.enabled && moduleRow.moduleId === "disks"
-          x: Style.space(12) + moduleSwitch.width + Style.space(12)
+          visible: moduleRow.moduleId === "disks"
+          x: Style.space(12)
           width: parent.width - x
           spacing: 0
 
@@ -325,8 +355,8 @@ Column {
         // GPUs: which cards get their own readout. Only worth showing on a
         // machine that has more than one.
         Column {
-          visible: moduleRow.enabled && moduleRow.moduleId === "gpu" && root.gpuOptions.length > 1
-          x: Style.space(12) + moduleSwitch.width + Style.space(12)
+          visible: moduleRow.moduleId === "gpu" && root.gpuOptions.length > 1
+          x: Style.space(12)
           width: parent.width - x
           spacing: 0
 
@@ -345,8 +375,8 @@ Column {
 
         // Sensors: every reading the bar readout should carry.
         Column {
-          visible: moduleRow.enabled && moduleRow.moduleId === "sensors"
-          x: Style.space(12) + moduleSwitch.width + Style.space(12)
+          visible: moduleRow.moduleId === "sensors"
+          x: Style.space(12)
           width: parent.width - x
           spacing: 0
 
@@ -549,6 +579,51 @@ Column {
   }
 
   // ---------------------------------------------------------- components
+
+  // Toggle chip in the View grid: selects which readouts appear in the bar.
+  component ViewChip: Item {
+    id: viewChip
+
+    property string label: ""
+    property bool selected: false
+
+    signal toggled()
+
+    height: Style.space(28)
+
+    Rectangle {
+      anchors.fill: parent
+      radius: Style.cornerRadius
+      color: viewChip.selected
+        ? Style.selectedFillFor(root.foreground, Commons.Color.accent)
+        : (chipMouse.containsMouse ? Style.hoverFillFor(root.foreground, Commons.Color.accent) : "transparent")
+      border.width: 1
+      border.color: viewChip.selected ? Util.alpha(root.foreground, 0.35) : Util.alpha(root.foreground, 0.16)
+      antialiasing: true
+    }
+
+    Text {
+      anchors.centerIn: parent
+      width: parent.width - Style.space(10)
+      horizontalAlignment: Text.AlignHCenter
+      textFormat: Text.PlainText
+      text: (viewChip.selected ? "✓ " : "") + viewChip.label
+      color: root.foreground
+      opacity: viewChip.selected ? 1 : 0.72
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+      font.bold: viewChip.selected
+      elide: Text.ElideRight
+    }
+
+    MouseArea {
+      id: chipMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: viewChip.toggled()
+    }
+  }
 
   // Label on the left, switch on the right.
   component FlagRow: Item {
