@@ -158,80 +158,47 @@ Panel {
       if (moved) return true
     }
     if (bar && typeof bar.run === "function") {
-      var command = target === "right"
-        ? "omarchy bar move " + moduleName + " --before omarchy.tray || omarchy bar move " + moduleName + " --section right"
-        : "omarchy bar move " + moduleName + " --section " + target
-      bar.run(command)
+      var command = "omarchy bar move " + moduleName + " --section " + target
+      if (target === "right") bar.run(command + " --before omarchy.tray || " + command)
+      else bar.run(target === "tray" ? command + " --index 0" : command)
       return true
     }
     return false
   }
 
-  // Omarchy's tray draws the tray-section widgets after the app icons. While
-  // OmaStats sits in the tray, swap the drawer's two children so the pills
-  // appear at the leftmost side of the tray drawer, right after the chevron.
-  property var trayOrder: null
-  function trayAncestor() {
+  // Omarchy puts drawer widgets after the app icons on an end-fixed tray.
+  // Swap the two groups inside the drawer while OmaStats is hosted there.
+  readonly property Item trayWidget: {
+    if (barPlacement !== "tray") return null
     var node = root.parent
     while (node) {
-      if (node.moduleName === "omarchy.tray" && node.sectionHost !== undefined) return node
+      if (node.moduleName === "omarchy.tray" && node.sectionHost !== undefined
+          && node.fixedAtStart === false) return node
       node = node.parent
     }
     return null
   }
-  function restoreTrayOrder() {
-    if (!trayOrder) return
-    var saved = trayOrder
-    trayOrder = null
-    var tray = saved.tray
-    var section = saved.section
-    var icons = saved.icons
-    if (!tray || !section || !icons) return
-    try {
-      if (root.vertical) {
-        section.y = Qt.binding(function() { return tray.fixedAtStart ? 0 : icons.height })
-        icons.y = Qt.binding(function() { return tray.fixedAtStart ? section.implicitHeight : 0 })
-      } else {
-        section.x = Qt.binding(function() { return tray.fixedAtStart ? 0 : icons.width })
-        icons.x = Qt.binding(function() { return tray.fixedAtStart ? section.implicitWidth : 0 })
-      }
-    } catch (e) {}
+  readonly property Item traySection: trayWidget ? trayWidget.sectionHost : null
+  readonly property Item trayIcons: {
+    if (!traySection || !traySection.parent) return null
+    var children = traySection.parent.children
+    if (children.length !== 2) return null
+    var sibling = children[0] === traySection ? children[1] : children[0]
+    return sibling && sibling.spacing !== undefined ? sibling : null
   }
-  function syncTrayOrder() {
-    if (barPlacement !== "tray") {
-      restoreTrayOrder()
-      return
-    }
-    var tray = trayAncestor()
-    var section = tray && tray.sectionHost ? tray.sectionHost : null
-    var content = section ? section.parent : null
-    if (!tray || !section || !content) return
-    var icons = null
-    var kids = content.children || []
-    for (var i = 0; i < kids.length; i++) {
-      if (kids[i] && kids[i] !== section) { icons = kids[i]; break }
-    }
-    if (!icons) return
-    if (trayOrder && trayOrder.tray === tray && trayOrder.section === section
-        && trayOrder.icons === icons) return
-    restoreTrayOrder()
-    trayOrder = { tray: tray, section: section, icons: icons }
-    if (root.vertical) {
-      section.y = 0
-      icons.y = Qt.binding(function() { return section.implicitHeight })
-    } else {
-      section.x = 0
-      icons.x = Qt.binding(function() { return section.implicitWidth })
-    }
+  Binding {
+    target: root.traySection
+    property: root.vertical ? "y" : "x"
+    value: 0
+    when: !!root.trayIcons
+    restoreMode: Binding.RestoreBindingOrValue
   }
-  onBarPlacementChanged: Qt.callLater(syncTrayOrder)
-  onBarLayoutConfigChanged: Qt.callLater(syncTrayOrder)
-  onBarChanged: Qt.callLater(syncTrayOrder)
-  Timer {
-    interval: 750
-    repeat: true
-    running: root.barPlacement === "tray"
-    onTriggered: root.syncTrayOrder()
+  Binding {
+    target: root.trayIcons
+    property: root.vertical ? "y" : "x"
+    value: root.traySection ? (root.vertical ? root.traySection.implicitHeight : root.traySection.implicitWidth) : 0
+    when: !!root.traySection && !!root.trayIcons
+    restoreMode: Binding.RestoreBindingOrValue
   }
 
   function showTab(id) {
@@ -407,10 +374,8 @@ Panel {
   Component.onCompleted: {
     pushSettings()
     if (service) service.registerInstance(root)
-    Qt.callLater(syncTrayOrder)
   }
   Component.onDestruction: {
-    restoreTrayOrder()
     if (service) {
       if (opened) service.releaseDetail()
       if (fullHeld) service.releaseFull()
