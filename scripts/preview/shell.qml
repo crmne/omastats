@@ -300,6 +300,7 @@ ShellRoot {
 
         Text {
           anchors.centerIn: parent
+          visible: desktop.width >= 800
           text: "Tuesday 14:32"
           color: Commons.Color.foreground
           font.family: Style.font.family
@@ -318,7 +319,6 @@ ShellRoot {
             settings: ({
               id: "crmne.omastats",
               modules: "cpu,gpu,memory,network,disks,sensors",
-              cpuStyle: "both", memoryStyle: "ring-text", networkStyle: "both",
               barSensors: "cpu"
             })
           }

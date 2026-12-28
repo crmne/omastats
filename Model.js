@@ -26,11 +26,10 @@ var PANEL_TABS = ["cpu", "gpu", "memory", "disks", "network", "sensors", "power"
 // that has saved neither, so a bar styled before 1.8 keeps its look.
 var SETTINGS = {
   modules: "cpu,memory,network,gpu,disks",
-  style: "both",
-  cpuStyle: "graph", gpuStyle: "graph", memoryStyle: "ring", disksStyle: "graph", networkStyle: "", sensorsStyle: "", batteryStyle: "",
+  style: "pill",
+  cpuStyle: "pill", gpuStyle: "pill", memoryStyle: "pill", disksStyle: "pill", networkStyle: "", sensorsStyle: "", batteryStyle: "",
   graphWidth: 36,
-  barLabels: "text",
-  pressureLabels: true,
+  barLabels: "icon",
   disksSource: "all",
   barDisks: "",
   barSensors: "cpu",
@@ -547,9 +546,10 @@ function barDisks(settings) {
   if (!raw) {
     var style = moduleStyle(settings, "disks")
     var styled = isSaved(settings, "disksStyle") || isSaved(settings, "style")
+    var capacity = style === "ring" || style === "ring-text" || style === "meter" || style === "pill"
     return [{
       disk: String(settingValue(settings, "disksSource") || "all").trim() || "all",
-      show: !styled || style === "ring" || style === "ring-text" ? "used" : "speed"
+      show: !styled || capacity ? "used" : "speed"
     }]
   }
   var out = []
@@ -852,12 +852,17 @@ function powerHistoryColors(values, limit, settings, lightTheme) {
   return out
 }
 
-// Bar readout looks: graph, ring, text (figure only), both (graph + figure),
-// ring-text (ring + figure), watts (wattage figure), graph-watts (wattage graph + figure).
-var STYLES = ["graph", "ring", "text", "both", "ring-text", "watts", "graph-watts"]
+// Bar readout looks: pill (icon and figure in a capsule), meter (icon and
+// vertical gauge), graph, ring, text (figure only), both (graph + figure),
+// ring-text (ring + figure), watts (wattage figure), graph-watts (wattage
+// graph + figure), and pill-watts (wattage pill).
+var STYLES = ["graph", "ring", "meter", "text", "both", "ring-text", "watts", "graph-watts", "pill", "pill-watts"]
 
 function normalizeStyle(value) {
   var mode = String(value || "").toLowerCase().replace("+", "-").replace("_", "-")
+  if (mode === "pills" || mode === "capsule") mode = "pill"
+  if (mode === "gauge" || mode === "capsule-meter") mode = "meter"
+  if (mode === "pill-wattage" || mode === "pill-power") mode = "pill-watts"
   if (mode === "ringtext" || mode === "ring-figure") mode = "ring-text"
   if (mode === "graph-text") mode = "both"
   if (mode === "wattage" || mode === "power") mode = "watts"
@@ -865,8 +870,8 @@ function normalizeStyle(value) {
   return STYLES.indexOf(mode) !== -1 ? mode : ""
 }
 
-// Style choices offered for one module: rings only where fullness means something,
-// wattage only where the module reports power draw.
+// Style choices offered for one module: meters and rings only where fullness
+// means something, wattage only where the module reports power draw.
 function styleOptions(module) {
   var def = moduleDef(module)
   var out = []
@@ -874,17 +879,22 @@ function styleOptions(module) {
   // space a ring, so the look only chooses between picture and figure.
   if (module === "disks") {
     return [
+      { value: "pill", label: "Pill" },
+      { value: "meter", label: "Meter" },
       { value: "graph", label: "Graph or ring" },
       { value: "text", label: "Figure" },
       { value: "both", label: "Graph or ring, and figure" }
     ]
   }
+  out.push({ value: "pill", label: "Pill" })
+  if (def.ring) out.push({ value: "meter", label: "Meter" })
   if (def.graph) out.push({ value: "graph", label: "Graph" })
   if (def.ring) out.push({ value: "ring", label: "Ring" })
   out.push({ value: "text", label: "Figure" })
   if (def.graph) out.push({ value: "both", label: "Graph and figure" })
   if (def.ring) out.push({ value: "ring-text", label: "Ring and figure" })
   if (def.watts) {
+    out.push({ value: "pill-watts", label: "Wattage pill" })
     out.push({ value: "watts", label: "Wattage" })
     if (def.graph) out.push({ value: "graph-watts", label: "Graph and wattage" })
   }
@@ -894,8 +904,10 @@ function styleOptions(module) {
 // Fold a look onto one the module supports (for example, a VRAM readout
 // sharing a GPU's wattage look, or a non-power module inheriting a global style).
 function effectiveStyle(module, style) {
-  var mode = normalizeStyle(style) || "both"
+  var mode = normalizeStyle(style) || "pill"
   var def = moduleDef(module)
+  if (mode === "meter" && !def.ring) return "text"
+  if (mode === "pill-watts" && !def.watts) return "pill"
   if (!def.watts) {
     if (mode === "watts") return "text"
     if (mode === "graph-watts") return def.graph ? "both" : "text"
@@ -912,18 +924,19 @@ function isSaved(settings, key) {
 // saved, which before 1.8 every module followed.
 function moduleStyle(settings, module) {
   var key = module + "Style"
-  var global = normalizeStyle(settingValue(settings, "style")) || "both"
+  var global = normalizeStyle(settingValue(settings, "style")) || "pill"
   if (isSaved(settings, key)) return effectiveStyle(module, normalizeStyle(settings[key]) || global)
   if (isSaved(settings, "style")) return effectiveStyle(module, global)
   return effectiveStyle(module, normalizeStyle(SETTINGS[key]) || global)
 }
 
-// A disk readout's look folded onto picture / figure / both.
+// A disk readout's look folded onto picture / figure / both, keeping the
+// capsule styles as their own looks.
 function diskLook(style) {
   if (style === "ring") return "graph"
   if (style === "ring-text" || style === "graph-watts") return "both"
   if (style === "watts") return "text"
-  return normalizeStyle(style) || "both"
+  return normalizeStyle(style) || "pill"
 }
 
 function moveInList(list, id, delta) {

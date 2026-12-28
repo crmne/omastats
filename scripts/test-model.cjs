@@ -111,7 +111,9 @@ test("disk readouts keep the 1.1 bar until barDisks is set", () => {
   // A fresh entry shows space used; one styled before 1.8 keeps its readout.
   assert.deepEqual(plain(model.barDisks({})), [{ disk: "all", show: "used" }]);
   assert.deepEqual(plain(model.barDisks({ style: "both" })), [{ disk: "all", show: "speed" }]);
-  assert.deepEqual(plain(model.barDisks({ disksStyle: "" })), [{ disk: "all", show: "speed" }]);
+  assert.deepEqual(plain(model.barDisks({ disksStyle: "" })), [{ disk: "all", show: "used" }]);
+  assert.deepEqual(plain(model.barDisks({ style: "pill" })), [{ disk: "all", show: "used" }]);
+  assert.deepEqual(plain(model.barDisks({ style: "meter" })), [{ disk: "all", show: "used" }]);
   assert.deepEqual(plain(model.barDisks({ disksSource: "sda", disksStyle: "ring-text" })),
     [{ disk: "sda", show: "used" }]);
   assert.deepEqual(plain(model.barDisks({ style: "ring" })), [{ disk: "all", show: "used" }]);
@@ -122,6 +124,8 @@ test("disk readouts keep the 1.1 bar until barDisks is set", () => {
   assert.equal(model.barDisksText([]), "none");
   assert.equal(model.diskLook("ring"), "graph");
   assert.equal(model.diskLook("ring-text"), "both");
+  assert.equal(model.diskLook("pill"), "pill");
+  assert.equal(model.diskLook("meter"), "meter");
   assert.deepEqual(["nvme1n1", "sda", "mmcblk0", "all"].map(model.diskShort), ["NV1", "SDA", "MC0", "DSK"]);
 });
 
@@ -350,7 +354,7 @@ test("CPU and GPU bar looks include wattage options and other modules fold them 
   }
   for (const id of ["memory", "disks", "network", "battery", "gpuMemory"]) {
     const values = plain(model.styleOptions(id)).map(option => option.value);
-    assert.ok(!values.includes("watts") && !values.includes("graph-watts"), id);
+    assert.ok(!values.includes("watts") && !values.includes("graph-watts") && !values.includes("pill-watts"), id);
   }
   assert.equal(model.normalizeStyle("watts"), "watts");
   assert.equal(model.normalizeStyle("wattage"), "watts");
@@ -591,17 +595,54 @@ test("an integrated GPU still stands for GPU when it is the only one", () => {
   assert.equal(model.fanParts({ percent: 0 }).value, "Off");
 });
 
-test("a fresh bar draws CPU and GPU graphs, a memory ring and disk space", () => {
+test("a fresh bar draws every module as a pill", () => {
   assert.deepEqual(plain(model.parseModules(model.SETTINGS.modules)), ["cpu", "memory", "network", "gpu", "disks"]);
-  const looks = ["cpu", "memory", "network", "gpu", "disks"].map(id => model.moduleStyle({}, id));
-  assert.deepEqual(looks, ["graph", "ring", "both", "graph", "graph"]);
+  const looks = ["cpu", "memory", "network", "gpu", "disks", "sensors", "battery"].map(id => model.moduleStyle({}, id));
+  assert.deepEqual(looks, ["pill", "pill", "pill", "pill", "pill", "pill", "pill"]);
+  assert.equal(model.SETTINGS.barLabels, "icon");
   // A global style saved before 1.8 still reaches every unsaved module.
   assert.equal(model.moduleStyle({ style: "ring-text" }, "cpu"), "ring-text");
   assert.equal(model.moduleStyle({ style: "ring-text", cpuStyle: "graph" }, "cpu"), "graph");
-  assert.equal(model.moduleStyle({ cpuStyle: "" }, "cpu"), "both", "an emptied override follows the global style");
+  assert.equal(model.moduleStyle({ cpuStyle: "" }, "cpu"), "pill", "an emptied override follows the global style");
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "../manifest.json"), "utf8"));
-  for (const key of ["modules", "cpuStyle", "gpuStyle", "memoryStyle", "disksStyle", "barGpus"])
+  for (const key of ["modules", "style", "cpuStyle", "gpuStyle", "memoryStyle", "disksStyle", "barGpus", "barLabels"])
     assert.equal(manifest.barWidget.defaults[key], model.SETTINGS[key], key);
+  for (const option of ["pill", "meter", "pill-watts", "graph", "ring", "both", "ring-text", "watts", "graph-watts"]) {
+    assert.ok(manifest.barWidget.schema.find(setting => setting.key === "style").options.includes(option), option);
+  }
+});
+
+test("pill, meter and wattage pill looks choose and fold by module", () => {
+  for (const alias of ["pill", "pills", "capsule"]) assert.equal(model.normalizeStyle(alias), "pill");
+  for (const alias of ["meter", "gauge", "capsule-meter"]) assert.equal(model.normalizeStyle(alias), "meter");
+  for (const alias of ["pill-watts", "pill-wattage", "pill-power"]) assert.equal(model.normalizeStyle(alias), "pill-watts");
+
+  for (const id of ["cpu", "memory", "disks", "network", "battery", "sensors"]) {
+    assert.ok(model.styleOptions(id).some(option => option.value === "pill"), id);
+  }
+  for (const id of ["cpu", "gpu", "memory", "disks", "battery", "gpuMemory"]) {
+    assert.ok(model.styleOptions(id).some(option => option.value === "meter"), id);
+  }
+  assert.ok(model.styleOptions("cpu").some(option => option.value === "pill-watts"));
+  assert.ok(model.styleOptions("gpu").some(option => option.value === "pill-watts"));
+  for (const id of ["memory", "disks", "network", "battery", "gpuMemory"]) {
+    assert.ok(!model.styleOptions(id).some(option => option.value === "pill-watts"), id);
+  }
+  assert.ok(model.styleOptions("disks").some(option => option.value === "pill"));
+  assert.ok(model.styleOptions("disks").some(option => option.value === "meter"));
+
+  assert.equal(model.effectiveStyle("cpu", "pill-watts"), "pill-watts");
+  assert.equal(model.effectiveStyle("gpu", "pill-watts"), "pill-watts");
+  assert.equal(model.effectiveStyle("memory", "pill-watts"), "pill");
+  assert.equal(model.effectiveStyle("gpuMemory", "pill-watts"), "pill");
+  assert.equal(model.effectiveStyle("network", "pill-watts"), "pill");
+  assert.equal(model.effectiveStyle("cpu", "meter"), "meter");
+  assert.equal(model.effectiveStyle("network", "meter"), "text");
+  assert.equal(model.effectiveStyle("sensors", "meter"), "text");
+
+  assert.equal(model.moduleStyle({ cpuStyle: "pill-watts" }, "cpu"), "pill-watts");
+  assert.equal(model.moduleStyle({ style: "pill-watts" }, "memory"), "pill");
+  assert.equal(model.moduleStyle({ style: "meter" }, "network"), "text");
 });
 
 test("the bar shows discrete GPUs unless told otherwise", () => {
@@ -793,8 +834,8 @@ test("pressure labels distinguish waiting from occupancy and ignore missing metr
   assert.equal(signal("disks", {disks}, null, "sda").level, 0);
   assert.match(signal("disks", {disks}, null, "all").text, /sdb.*80 ms/);
   assert.equal(signal("disks", {disks}, null, "sdc"), null);
-  assert.equal(model.flag({}, "pressureLabels"), true);
-  assert.equal(model.flag({pressureLabels:false}, "pressureLabels"), false);
+  assert.equal(model.flag({}, "publicIp"), true);
+  assert.equal(model.flag({publicIp:false}, "publicIp"), false);
 });
 
 test("wide graphs fill their history with snapped edges at fractional scales", () => {

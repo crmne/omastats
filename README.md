@@ -2,16 +2,17 @@
 
 A system monitor for the [Omarchy](https://omarchy.org) bar, in the spirit of
 Bjango's [iStat Menus](https://bjango.com/mac/istatmenus/): CPU, GPU, memory,
-disk, network, temperatures, fans, power and battery stats at a glance. Compact readouts with
-live mini graphs sit in the bar; clicking one opens a panel with history graphs,
-ring gauges, sensors and the top processes, one tab per module. Everything it
-shows, in the bar and in the panel, is configurable from inside the panel.
+disk, network, temperatures, fans, power and battery stats at a glance. Compact
+pill capsules, slim meters and live mini graphs sit in the bar; clicking one
+opens a panel with history graphs, ring gauges, sensors and the top processes,
+one tab per module. Everything it shows, in the bar and in the panel, is
+configurable from inside the panel.
 
 OmaStats is an independent project and is not affiliated with Bjango.
 
 ![OmaStats in the Omarchy bar with CPU, GPU, memory, network, disk and temperature readouts, and the CPU panel open beneath them, using synthetic demo data](preview.png)
 
-![The bar readouts in the Tokyo Night, Ristretto, Gruvbox and Catppuccin Latte themes, enlarged: OmaStats takes its colours from the theme](preview-bar.png)
+![The monochrome bar readouts in the Tokyo Night, Ristretto, Gruvbox and Catppuccin Latte themes, enlarged: each follows its theme's bar foreground ink](preview-bar.png)
 
 ![The Memory, Disks, Network and Sensors pages, using synthetic demo data](preview-pages.png)
 
@@ -19,13 +20,13 @@ OmaStats is an independent project and is not affiliated with Bjango.
 
 | Module  | Bar readout                         | Panel                                                                 |
 |---------|-------------------------------------|-----------------------------------------------------------------------|
-| CPU     | glyph · user/system or power history · % or W | User/system history, package power, per-core rings, load, uptime, top processes |
-| GPU     | one readout per GPU · load or power history · % or W | Its own tab, with aligned load and VRAM histories when reported, and the processes using each card |
-| Memory  | glyph · used history · %            | Swap, memory and memory pressure rings, breakdown, processes          |
-| Disks   | per disk: read/write history and rates, space used | Internal, external and network volumes; click one for its drive's activity, latency, queue and processes; I/O pressure; problems that slow a drive down, each with a Fix button |
-| Network | glyph · up/down history · rates     | Upload/download, interfaces, public and local IPs, traffic per process |
-| Sensors | any temperatures and fans you pick  | CPU, GPU and fan rings, every temperature and fan, GPUs included      |
-| Battery | glyph by level · %                  | Opens the Power tab                                                   |
+| CPU     | pill, meter, graph or ring · icon · % or W | User/system history, package power, per-core rings, load, uptime, top processes |
+| GPU     | one readout per GPU · pill, meter, graph or ring · % or W | Its own tab, with aligned load and VRAM histories when reported, and the processes using each card |
+| Memory  | pill, meter, graph or ring · %      | Swap, memory and memory pressure rings, breakdown, processes          |
+| Disks   | pill or meter space used; graph for read/write history and rates, per disk | Internal, external and network volumes; click one for its drive's activity, latency, queue and processes; I/O pressure; problems that slow a drive down, each with a Fix button |
+| Network | pill · icon · up/down rates, or graph · rates | Upload/download, interfaces, public and local IPs, traffic per process |
+| Sensors | pill or labelled readout per temperature and fan you pick | CPU, GPU and fan rings, every temperature and fan, GPUs included      |
+| Battery | pill, meter or ring · %             | Opens the Power tab                                                   |
 | Power   | *(tab only)*                        | Total draw and its history, CPU package and RAPL zones, each GPU, the power supply; charge and health rings, charge history, cycles and peripherals when there is a battery |
 
 Battery and GPU only appear when the hardware exists. A machine with more than
@@ -230,45 +231,42 @@ x86-64); `make verify-arm64` does the same for the portable ARM64 build.
 Open the panel and click the gear at the right end of the tab strip (or press `s`).
 
 - **Bar**: switch each module's readout on or off, order them with the arrows,
-  and pick each one's look: a mini history graph, a fullness ring (CPU, GPU,
-  memory, disk capacity, battery charge), a figure, or a graph or ring with the
-  figure. CPU and GPU also offer wattage alone or a wattage history graph with
-  the wattage figure. Disks get a readout for each device you tick (or all disks together),
-  each showing read/write speed, space used, or both; the Sensors readout
-  shows whichever temperatures and fans you tick. GPU memory can get its own
-  VRAM readout beside each selected GPU, drawn in the GPU readout's look. On a
-  vertical bar each readout stacks its label across the bar, with the graph or
-  ring and the figure under it; network and disk speeds show one rate per line,
-  colored like their half of the graph.
+  and pick each one's look: a **pill** (a rounded capsule holding the module
+  icon and figure), a **meter** (the icon beside a slim capsule gauge, no
+  digits; CPU, GPU, memory, disk capacity and battery charge), a mini history
+  graph, a fullness ring, a figure, or a graph or ring with the figure. CPU
+  and GPU also offer a wattage pill, wattage alone, or a wattage history graph
+  with the wattage figure. Disks get a readout for each device you tick (or all
+  disks together), each showing read/write speed, space used, or both; the
+  Sensors readout shows whichever temperatures and fans you tick. GPU memory
+  can get its own VRAM readout beside each selected GPU, drawn in the GPU
+  readout's look. On a vertical bar each readout stacks its label or pill,
+  picture and figure down the bar; network and disk speeds show one rate per
+  line, shaded like their half of the graph.
 - **Panel**: choose which tabs appear and which sections each page shows.
-- **General**: temperature unit, refresh interval (0.1 s to 10 s), history span
-  (30 s to 1 h, in steps such as 4, 10 and 30 minutes),
-  bar graph width, optional utilization colors, and a reset.
+- **General**: temperature unit, GPU tab utilization colors, refresh interval
+  (0.1 s to 10 s), history span (30 s to 1 h, in steps such as 4, 10 and 30
+  minutes), bar graph width, and a reset.
 
-**Pressure colors on labels** use the theme’s warning and danger colors.
-Hover over a readout for the measurement. CPU and memory show the share of
-the last 10 seconds when at least one task was waiting (Linux PSI, 10% and
-40%). Disk labels use mean request latency (20 and 80 ms, or 100 and 400 ms
-for rotating disks). All disks shows the worst grade, then the longest delay.
-GPU and VRAM use load and occupancy (85% and 95%). Network uses the busier
-direction of the default link (80% and 95% of its reported speed). These
-capacity readings do not measure stalls or Internet speed. Missing readings
-leave the label unchanged. Disable the colors under Settings → General.
+**The bar is monochrome**, following the bar's foreground ink and a dimmer
+shade of it for paired series in pills, meters, icons, graphs, rings and
+labels. Pills invert the bar colors: the capsule takes the foreground and the
+icon and figure take the contrasting background, so they stay black and white
+in every theme and on transparent bars. Hover over a readout for the
+measurement. CPU and memory show the share of the last 10 seconds when at
+least one task was waiting (Linux PSI, 10% and 40%). Disk labels use mean
+request latency (20 and 80 ms, or 100 and 400 ms for rotating disks). All
+disks shows the worst grade, then the longest delay. GPU and VRAM use load and
+occupancy (85% and 95%). Network uses the busier direction of the default link
+(80% and 95% of its reported speed). These numbers are advisory hints in the
+tooltip, not colors on the bar.
 
-Utilization colors are off by default. When enabled, they grade CPU, GPU load,
-GPU memory, system memory, and CPU/GPU wattage bar figures and graph samples
-(wattage is graded against each device's reported power limit: RAPL PL1 / APU
-PPT cap for CPU with a model-class fallback when the kernel omits a cap, and
-`power.limit` or hwmon `power*_cap` for GPU). The GPU tab's load
-and VRAM histories use the same grades. CPU, GPU load, GPU memory, system memory,
-and disk capacity rings are graded too, along with disk capacity figures. The displayed
-rounded percentage selects low below 25%, normal 25–59%,
-warning 60–84%, or critical 85% and higher. Each grade accepts a `#RRGGBB`
-color. Disk and network transfer rates, battery, sensors, wattage readouts
-without a reported power limit, and other panel graphs
-and rings keep their theme colors. The default green, blue, orange, and red shades
-adapt to light and dark bars and popups. A custom hex color stays fixed across
-themes; clear its field to return to the theme-aware default.
+GPU tab utilization colors are off by default. When enabled, they grade the
+GPU tab's load and VRAM history samples and dots by utilization: low below
+25%, normal 25–59%, warning 60–84%, or critical 85% and higher. Each grade
+accepts a `#RRGGBB` color. The default green, blue, orange, and red shades adapt
+to light and dark popups. A custom hex color stays fixed across themes; clear
+its field to return to the theme-aware default.
 
 Every process list has an **All** toggle that unfolds into every process with a
 search field (`/` from anywhere in the panel), sorted by that page's column.
@@ -299,12 +297,11 @@ can be edited there by hand or through Setup → Plugins:
 | Key                       | Default                                   | Meaning                                                   |
 |---------------------------|-------------------------------------------|-----------------------------------------------------------|
 | `modules`                 | `cpu,memory,network,gpu,disks`            | Bar readouts, in order: `cpu gpu memory disks network sensors battery`. Empty shows a CPU icon that opens the panel |
-| `style`                   | `both`                                    | Default look of a readout: `graph`, `ring`, `text`, `both` (graph and figure), `ring-text`, or the CPU and GPU wattage looks `watts` and `graph-watts` (other readouts then show `text`, or `both` where they have a graph) |
-| `cpuStyle` … `batteryStyle` | CPU and GPU `graph`, memory `ring`, disks `graph`, others *(inherit)* | Per-module override of `style`. CPU and GPU also accept `watts` (wattage figure) and `graph-watts` (wattage history graph and figure). Until either is saved, the defaults shown apply; a bar whose `style` was saved before 1.8 keeps it for every module |
+| `style`                   | `pill`                                    | Default look of a readout: `pill` (icon and figure in a capsule), `meter` (icon and slim gauge), `graph`, `ring`, `text`, `both` (graph and figure), `ring-text`, or the CPU and GPU wattage looks `pill-watts`, `watts` and `graph-watts`. Wattage folds to `text` on other modules, and `meter` folds to `text` where fullness has no meaning |
+| `cpuStyle` … `batteryStyle` | CPU, GPU, memory and disks `pill`, others *(inherit)* | Per-module override of `style`. CPU and GPU also accept `pill-watts` (wattage pill), `watts` (wattage figure) and `graph-watts` (wattage history graph and figure). Until either is saved, the defaults shown apply; a bar whose `style` was saved before 1.8 keeps it for every module |
 | `tabs`                    | `cpu,gpu,memory,disks,network,sensors,power` | Tabs shown in the panel; `battery` reads as `power`  |
 | `graphWidth`              | `36`                                      | Width of each mini graph in the bar                       |
-| `pressureLabels` | `true` | Highlight stalls, latency and high load on bar labels |
-| `barLabels`               | `text`                                    | `text` stacks the module's letters vertically (across a vertical bar), `inline` writes the short name horizontally on one line, `icon` uses glyphs |
+| `barLabels`               | `icon`                                    | `icon` draws the module icon (and is always used by pills and meters), `text` stacks the module's letters vertically (across a vertical bar), `inline` writes the short name horizontally on one line |
 | `barDisks`                | *(follows `disksSource`, space used)*     | Disk readouts as `disk:show`, e.g. `all:speed,nvme-Samsung_SSD_970_EVO_Plus_1TB_S4EWNF0M921645X:both`; `show` is `speed`, `used` or `both`, `none` hides them |
 | `disksSource`             | `all`                                     | Disks page activity when the panel opens: `all` or a disk's by-id name |
 | `barSensors`              | `cpu`                                     | Sensor readouts: `cpu`, `gpu`, `gpu:<PCI address>`, `gpufan:<PCI address>`, or hwmon ids like `nct6687/fan1` or `nvme@0000:02:00.0/temp1` |
@@ -314,11 +311,11 @@ can be edited there by hand or through Setup → Plugins:
 | `refreshSeconds`          | `1`                                       | Sampling interval: 0.1, 0.2, 0.5, 1, 2, 5 or 10           |
 | `historySeconds`          | `240`                                     | How far back the graphs reach, in seconds                 |
 | `publicIp`                | `true`                                    | Look up the public address (api.ipify.org) on the Network page |
-| `utilizationColors`       | `false`                                   | Color bar utilization readouts and historical samples by grade |
-| `utilizationLowColor`     | `""` (theme-aware green)                  | `#RRGGBB` color for displayed values below 25%            |
-| `utilizationNormalColor`  | `""` (theme-aware blue)                   | `#RRGGBB` color for displayed values from 25% to 59%      |
-| `utilizationWarningColor` | `""` (theme-aware orange)                 | `#RRGGBB` color for displayed values from 60% to 84%      |
-| `utilizationCriticalColor` | `""` (theme-aware red)                  | `#RRGGBB` color for displayed values of 85% and higher    |
+| `utilizationColors`       | `false`                                   | Color the GPU tab's load and VRAM histories by grade      |
+| `utilizationLowColor`     | `""` (theme-aware green)                  | `#RRGGBB` color for samples below 25%                     |
+| `utilizationNormalColor`  | `""` (theme-aware blue)                   | `#RRGGBB` color for samples from 25% to 59%               |
+| `utilizationWarningColor` | `""` (theme-aware orange)                 | `#RRGGBB` color for samples from 60% to 84%               |
+| `utilizationCriticalColor` | `""` (theme-aware red)                  | `#RRGGBB` color for samples of 85% and higher             |
 | `showProcesses`           | `true`                                    | Top processes on every page                               |
 | `showCores`, `showLoad`   | `true`                                    | CPU page sections                                         |
 | `showBreakdown`           | `true`                                    | Memory breakdown                                          |
@@ -366,20 +363,27 @@ omarchy-shell crmne.omastats status          # JSON summary
 
 ## Design notes
 
-By default, graph colours come from the active theme: the accent is the first
+In the panel, graph colours come from the active theme: the accent is the first
 series and the theme colour furthest around the hue wheel (magenta, cyan or
 blue preferred) is the second, so user/system, upload/download and read/write
-always read as a pair in any theme. Warnings use the theme's yellow and red.
-Text normally stays in the
-theme foreground; the optional utilization colors apply to selected bar figures,
-rings, and mini graphs. Other data keeps the theme palette and identity dots.
+always read as a pair in any theme. Warnings use the theme's yellow and red,
+and data keeps the theme palette and identity dots. In the bar, every readout
+is monochrome: the bar foreground and a dimmer shade form the pair for stacked
+graphs and mirrored traffic, and pills invert the bar foreground and
+background for their capsule fill and ink. That keeps the bar matching
+Omarchy's own monochrome status icons in every theme.
 
 The tab strip gives every module an equal slot, the settings gear included, so
 nothing shifts when you switch, and the panel sizes itself so every tab is
-named in full. Abbreviations live only in the bar, where height is scarce:
-the readouts stack the module's letters (CPU, MEM, DSK, NET) the way iStat
-Menus labels its menubar items, with consistent device-pixel spacing between
-letters on scaled displays, unless you prefer glyphs.
+named in full. In the bar, pills and meters draw their own crisp vector module
+icons rather than Nerd Font glyphs, so the chip, memory module, drive and power
+bolt stay legible beside Omarchy's own status icons. The same icons are used
+by graph, ring and figure readouts with the default `icon` labels.
+Abbreviations live only in the bar, where height is scarce: choosing `text`
+labels stacks the module's letters (CPU, MEM, DSK, NET) the way iStat Menus
+labels its menubar items, with consistent device-pixel spacing between letters
+on scaled displays. Pill ink is chosen for contrast against the capsule fill,
+so capsules remain legible in light, dark and transparent bars.
 
 ## Packaging maintenance
 

@@ -42,17 +42,16 @@
     "defaultSection": "right",
     "defaults": {
       "modules": "cpu,memory,network,gpu,disks",
-      "style": "both",
-      "cpuStyle": "graph",
-      "gpuStyle": "graph",
-      "memoryStyle": "ring",
-      "disksStyle": "graph",
+      "style": "pill",
+      "cpuStyle": "pill",
+      "gpuStyle": "pill",
+      "memoryStyle": "pill",
+      "disksStyle": "pill",
       "graphWidth": 36,
       "temperatureUnit": "Celsius",
       "refreshSeconds": 1,
       "historySeconds": 240,
       "publicIp": true,
-      "pressureLabels": true,
       "utilizationColors": false,
       "utilizationLowColor": "",
       "utilizationNormalColor": "",
@@ -65,7 +64,7 @@
       "barSensors": "cpu",
       "barGpus": "discrete",
       "showGpuMemory": false,
-      "barLabels": "text"
+      "barLabels": "icon"
     },
     "schema": [
       {
@@ -86,29 +85,32 @@
         "key": "style",
         "type": "enum",
         "label": "Bar style",
-        "description": "Default look of each bar readout: graph, ring, figure (text), graph and figure (both), or ring and figure. CPU and GPU can also show wattage (watts) or a wattage history graph and figure (graph-watts). The Settings page can override it per module; until either is set, CPU and GPU draw a graph, memory a ring, and disks a ring of space used.",
+        "description": "Default look of each bar readout: pill (icon and figure in a capsule), meter (icon and slim gauge), graph, ring, figure (text), graph and figure (both), ring and figure (ring-text), or wattage (watts), graph and wattage (graph-watts), or a wattage pill (pill-watts) on CPU and GPU. The Settings page can override it per module.",
         "options": [
-          "both",
+          "pill",
+          "meter",
           "graph",
           "ring",
           "text",
+          "both",
           "ring-text",
           "watts",
-          "graph-watts"
+          "graph-watts",
+          "pill-watts"
         ],
-        "defaultValue": "both"
+        "defaultValue": "pill"
       },
       {
         "key": "barLabels",
         "type": "enum",
         "label": "Bar labels",
-        "description": "How each readout is labelled: stacked letters (CPU, MEM, NET) like iStat Menus, the short name written horizontally on one line, or a glyph.",
+        "description": "How graph, ring and figure readouts are labelled: a module icon, stacked letters (CPU, MEM, NET) like iStat Menus, or the short name written horizontally on one line. Pill and meter readouts always carry their own icons.",
         "options": [
+          "icon",
           "text",
-          "inline",
-          "icon"
+          "inline"
         ],
-        "defaultValue": "text"
+        "defaultValue": "icon"
       },
       {
         "key": "barDisks",
@@ -198,45 +200,38 @@
         "defaultValue": true
       },
       {
-        "key": "pressureLabels",
-        "type": "boolean",
-        "label": "Pressure colors on labels",
-        "description": "Highlight CPU and memory stalls, slow disks, high GPU load and busy network links.",
-        "defaultValue": true
-      },
-      {
         "key": "utilizationColors",
         "type": "boolean",
-        "label": "Utilization colors",
-        "description": "Color bar utilization, CPU/GPU wattage (against each device's power limit), and the GPU tab's load and VRAM histories by grade.",
+        "label": "GPU tab utilization colors",
+        "description": "Color the GPU tab's load and VRAM history samples by utilization grade.",
         "defaultValue": false
       },
       {
         "key": "utilizationLowColor",
         "type": "string",
         "label": "Low utilization color",
-        "description": "Six-digit hex color for displayed 0–24% utilization; blank follows the current theme.",
+        "description": "Six-digit hex color for GPU tab samples of 0–24% utilization; blank follows the current theme.",
         "defaultValue": ""
       },
       {
         "key": "utilizationNormalColor",
         "type": "string",
         "label": "Normal utilization color",
-        "description": "Six-digit hex color for displayed 25–59% utilization; blank follows the current theme.",
+        "description": "Six-digit hex color for GPU tab samples of 25–59% utilization; blank follows the current theme.",
         "defaultValue": ""
       },
       {
         "key": "utilizationWarningColor",
         "type": "string",
         "label": "Warning utilization color",
-        "description": "Six-digit hex color for displayed 60–84% utilization; blank follows the current theme.",
+        "description": "Six-digit hex color for GPU tab samples of 60–84% utilization; blank follows the current theme.",
         "defaultValue": ""
       },
       {
         "key": "utilizationCriticalColor",
         "type": "string",
         "label": "Critical utilization color",
-        "description": "Six-digit hex color for displayed 85–100% utilization; blank follows the current theme.",
+        "description": "Six-digit hex color for GPU tab samples of 85–100% utilization; blank follows the current theme.",
         "defaultValue": ""
       },
       {

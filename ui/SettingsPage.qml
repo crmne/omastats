@@ -177,7 +177,7 @@ Column {
     Text {
       textFormat: Text.PlainText
       width: parent.width
-      text: "Readouts shown in the bar, in this order. Each can show a mini graph, a figure, or both. With every readout off, the bar shows just a CPU icon."
+      text: "Readouts shown in the bar, in this order. Each can show a compact pill, a slim meter, a mini graph, a ring, a figure, or a combination. With every readout off, the bar shows just a CPU icon."
       color: root.foreground
       opacity: 0.55
       font.family: root.fontFamily
@@ -470,7 +470,7 @@ Column {
 
     ChoiceRow {
       label: "Bar labels"
-      options: [{ value: "text", label: "Letters" }, { value: "inline", label: "Inline" }, { value: "icon", label: "Icons" }]
+      options: [{ value: "icon", label: "Icons" }, { value: "text", label: "Letters" }, { value: "inline", label: "Inline" }]
       value: String(Model.settingValue(root.settings, "barLabels"))
       onChanged: function(value) { root.set("barLabels", value) }
     }
@@ -483,13 +483,7 @@ Column {
     }
 
     FlagRow {
-      label: "Pressure colors on labels"
-      checked: Model.flag(root.settings, "pressureLabels")
-      onToggled: root.set("pressureLabels", !checked)
-    }
-
-    FlagRow {
-      label: "Utilization colors"
+      label: "GPU tab utilization colors"
       checked: Model.flag(root.settings, "utilizationColors")
       onToggled: root.set("utilizationColors", !checked)
     }

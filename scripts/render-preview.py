@@ -159,7 +159,12 @@ def hero(work):
     card = Image.open(out / "desktop-cpu-card.png").convert("RGBA")
     desk.alpha_composite(card, (round(g["card"]["x"] * s), round(g["card"]["y"] * s)))
 
-    W, H, left, top = 2560, 1600, 180, 360
+    # Fit the frame to the desktop capture so 1920-wide screens render a
+    # complete view instead of padding with black.
+    left, top = 180, 360
+    viewW = min(2560 - left, desk.width)
+    viewH = min(1600 - top, desk.height)
+    W, H = left + viewW, top + viewH
     colors = theme_colors(HERO_THEME)
     canvas = Image.open(wallpaper).convert("RGB")
     scale = max(W / canvas.width, H / canvas.height)
@@ -169,7 +174,7 @@ def hero(work):
     canvas = Image.blend(canvas, Image.new("RGB", (W, H), rgb(colors["background"])), 0.72).convert("RGBA")
 
     # The screen's top right corner: the right part of the bar and the panel.
-    view = desk.crop((desk.width - (W - left), 0, desk.width, H - top))
+    view = desk.crop((desk.width - viewW, 0, desk.width, viewH))
     view = rounded(view, 30, (True, False, False, False))
     shadow(canvas, (left, top, W + 60, H + 60), 30, 36, 0.55)
     canvas.alpha_composite(view, (left, top))

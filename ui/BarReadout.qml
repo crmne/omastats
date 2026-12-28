@@ -1,11 +1,12 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "../Model.js" as Model
 
-// One module's compact readout in the bar: glyph, a live mini graph, and a
-// figure. Built on WidgetButton so it registers as a bar click target and
-// shares the bar's tooltip and hover conventions.
+// One module's compact readout in the bar: a pill capsule, a slim meter, a
+// live mini graph, a ring, and a figure. Built on WidgetButton so it registers
+// as a bar click target and shares the bar's tooltip and hover conventions.
 WidgetButton {
   id: root
 
@@ -25,7 +26,7 @@ WidgetButton {
   // Replaces the stacked label when several GPUs share the bar.
   property string shortLabel: ""
   // "text" stacks the module's short name vertically, iStat style (across the
-  // bar on a vertical one); "icon" uses a glyph.
+  // bar on a vertical one); "icon" draws the module's vector icon.
   property string labelMode: "text"
 
   signal activated(string module, int button)
@@ -38,25 +39,28 @@ WidgetButton {
   readonly property bool graphable: def.graph === true
   readonly property bool wattable: def.watts === true
   readonly property string effectiveMode: Model.effectiveStyle(module, mode)
-  readonly property bool wattMode: wattable && (effectiveMode === "watts" || effectiveMode === "graph-watts")
+  readonly property bool pillMode: effectiveMode === "pill" || effectiveMode === "pill-watts"
+  readonly property bool meterMode: effectiveMode === "meter"
+  readonly property bool wattMode: wattable && (effectiveMode === "watts" || effectiveMode === "graph-watts" || effectiveMode === "pill-watts")
   // Disks split the look from the metric: the picture is a read/write graph
-  // for speed and a ring for space used, the figure rates or a percentage.
+  // for speed and a ring or meter for space used, the figure rates or a percentage.
   readonly property bool isDisk: module === "disks"
   readonly property string diskLook: Model.diskLook(effectiveMode)
   readonly property bool diskSpeed: diskShow !== "used"
   readonly property bool diskUsed: diskShow === "used" || diskShow === "both"
   readonly property bool diskPicture: diskLook !== "text"
-  readonly property bool diskFigure: diskLook !== "graph"
-  readonly property bool showGraph: graphable && (isDisk ? diskPicture && diskSpeed : (effectiveMode === "both" || effectiveMode === "graph" || effectiveMode === "graph-watts"))
-  readonly property bool showRing: ringable && (isDisk ? diskPicture && diskUsed : (effectiveMode === "ring" || effectiveMode === "ring-text"))
-  readonly property bool showText: (isDisk ? diskFigure && diskUsed : (effectiveMode === "both" || effectiveMode === "text" || effectiveMode === "ring-text" || effectiveMode === "watts" || effectiveMode === "graph-watts" || (!graphable && !ringable)))
+  readonly property bool diskFigure: diskLook !== "graph" && diskLook !== "meter"
+  readonly property bool showGraph: !pillMode && graphable && (isDisk ? diskPicture && diskSpeed : (!meterMode && (effectiveMode === "both" || effectiveMode === "graph" || effectiveMode === "graph-watts")))
+  readonly property bool showRing: !pillMode && !meterMode && ringable && (isDisk ? diskPicture && diskUsed : (effectiveMode === "ring" || effectiveMode === "ring-text"))
+  readonly property bool showMeter: meterMode && ringable && (isDisk ? diskUsed : true)
+  readonly property bool showText: !pillMode && !meterMode && (isDisk ? diskFigure && diskUsed : (effectiveMode === "both" || effectiveMode === "text" || effectiveMode === "ring-text" || effectiveMode === "watts" || effectiveMode === "graph-watts" || (!graphable && !ringable)))
   // Disk read/write figures, stacked beside the graph.
-  readonly property bool showRates: isDisk && diskFigure && diskSpeed
+  readonly property bool showRates: !pillMode && !meterMode && isDisk && diskFigure && diskSpeed
   readonly property bool twoLine: module === "network" || isDisk
-  readonly property color s1: service ? service.series1 : foreground
-  readonly property color s2: service ? service.series2 : foreground
-  readonly property bool lightTheme: bar && !bar.transparent && bar.background.a >= 0.95
-    ? bar.background.hslLightness > 0.5 : foreground.hslLightness < 0.5
+  // Bar readouts are monochrome: the bar's foreground ink and a dimmer second
+  // shade for paired series, never the panel's accent palette.
+  readonly property color s1: foreground
+  readonly property color s2: Util.alpha(foreground, 0.58)
   // A vertical bar stacks label, picture and figure in a column as wide as
   // the bar, so the picture takes that width instead of graphWidth.
   readonly property real cellWidth: Math.max(12, barSize - Style.space(6))
@@ -91,18 +95,7 @@ WidgetButton {
     var limit = module === "gpu" && gpu ? gpu.powerLimit : null
     return Model.finiteWatts(limit) && Number(limit) > 0 ? Number(limit) : 0
   }
-  readonly property var wattPercent: wattMode
-    ? Model.powerPercent(module === "cpu" ? cpu.power : (gpu ? gpu.power : null), wattLimit)
-    : null
-  readonly property real utilizationPercent: wattMode ? (wattPercent === null ? NaN : wattPercent)
-    : (module === "cpu" ? Number(cpu.total)
-    : (module === "gpu" ? (Model.gpuHasUtil(gpu) ? Number(gpu.util) : NaN)
-    : (module === "gpuMemory" ? (gpuMemoryPercent === null ? NaN : gpuMemoryPercent)
-    : (module === "memory" ? (mem.total > 0 ? memPercent : NaN)
-    : (isDisk && diskUsed && diskUsage.size > 0 ? ringValue * 100 : NaN)))))
-  readonly property color utilizationColor: Model.utilizationColor(settings, utilizationPercent, lightTheme) || s1
-  readonly property color percentageColor: Model.utilizationColor(settings, utilizationPercent, lightTheme) || foreground
-  readonly property bool charging: !!(battery && (battery.status === "Charging" || battery.status === "Full"))
+  readonly property color percentageColor: foreground
 
   // Disk activity: the selected device when present, otherwise every disk.
   readonly property bool singleDisk: disksSource !== "all" && !!(disks.perDisk && disks.perDisk[disksSource])
@@ -123,12 +116,34 @@ WidgetButton {
     }
     return 0
   }
-  readonly property color ringColor: {
-    if (module === "battery") return battery && charging ? (service ? service.good : s1) : (ringValue <= 0.15 ? (service ? service.danger : s1) : s1)
-    if (module === "disks") return Model.utilizationColor(settings, utilizationPercent, lightTheme) || (ringValue >= 0.92 ? (service ? service.danger : s1) : (ringValue >= 0.8 ? (service ? service.warn : s1) : s1))
-    if (module === "cpu" || module === "gpu" || module === "gpuMemory" || module === "memory") return utilizationColor
-    return s1
+  readonly property color ringColor: foreground
+
+  // Icon drawing for each module, independent of the legacy Nerd Font glyphs.
+  readonly property string moduleIconStat: {
+    switch (module) {
+      case "cpu": return "cpu"
+      case "gpu": return "gpu"
+      case "gpuMemory": return "memory"
+      case "memory": return "memory"
+      case "disks": return "disk"
+      case "network": return "network"
+      case "battery": return "battery"
+      case "sensors": return "temperature"
+    }
+    return "cpu"
   }
+  readonly property string pillIconStat: pillMode && wattMode ? "power" : moduleIconStat
+
+  // Monochrome capsules and meters: fill and ink use the bar foreground and
+  // its contrasting theme background, keeping every theme black and white.
+  readonly property color pillFill: foreground
+  readonly property color pillInk: {
+    var light = foreground.hslLightness > 0.58
+    var bg = Commons.Color.background
+    if (light) return bg.hslLightness < 0.35 ? bg : Qt.rgba(0.06, 0.07, 0.09, 1)
+    return bg.hslLightness > 0.65 ? bg : Qt.rgba(0.96, 0.97, 0.98, 1)
+  }
+  readonly property color gaugeColor: foreground
 
   // Sensors: one glyph + figure per selected sensor that exists right now.
   readonly property var sensorReadings: {
@@ -144,10 +159,6 @@ WidgetButton {
     }
     return out
   }
-
-  readonly property string glyph: module === "battery" && battery
-    ? Model.batteryIcon(battery.percent, charging)
-    : def.icon
 
   readonly property string primaryText: {
     if (!ready) return "…"
@@ -184,6 +195,68 @@ WidgetButton {
       case "disks": return "↓ 999K"
       default: return "100%"
     }
+  }
+
+  readonly property string pillText: {
+    if (!ready) return "…"
+    if (module === "network") return "↑ " + Model.compactRate(net.tx) + "  ↓ " + Model.compactRate(net.rx)
+    if (module === "disks") {
+      var rates = "R " + Model.compactRate(diskRead) + "  W " + Model.compactRate(diskWrite)
+      if (diskShow === "used") return Model.percentText(ringValue * 100)
+      if (diskShow === "both") return Model.percentText(ringValue * 100) + "  " + rates
+      return rates
+    }
+    return primaryText
+  }
+
+  readonly property string pillReserveText: {
+    if (module === "network") return "↑ 999K  ↓ 999K"
+    if (module === "disks") {
+      if (diskShow === "used") return "100%"
+      if (diskShow === "both") return "100%  R 999K  W 999K"
+      return "R 999K  W 999K"
+    }
+    return wattMode ? "999W" : "100%"
+  }
+
+  readonly property var pillItems: {
+    if (module !== "sensors") {
+      var verticalText = pillText
+      var verticalSecondary = ""
+      if (module === "network") {
+        verticalText = ready ? Model.compactRate(net.tx) : "…"
+        verticalSecondary = ready ? Model.compactRate(net.rx) : ""
+      } else if (module === "disks") {
+        if (diskShow === "speed") {
+          verticalText = ready ? Model.compactRate(diskRead) : "…"
+          verticalSecondary = ready ? Model.compactRate(diskWrite) : ""
+        } else {
+          verticalText = ready ? Model.percentText(ringValue * 100) : "…"
+        }
+      }
+      return [{
+        stat: pillIconStat,
+        text: pillText,
+        reserve: module === "network" || module === "disks" ? pillReserveText : "",
+        vtext: verticalText,
+        vsecond: verticalSecondary,
+        level: module === "battery" && battery ? Model.num(battery.percent) / 100 : 1
+      }]
+    }
+    var out = []
+    for (var i = 0; i < sensorReadings.length; i++) {
+      var reading = sensorReadings[i]
+      var sensorText = ready ? String(reading.text || "") + String(reading.unit === "°" ? "°" : "") : "…"
+      out.push({
+        stat: reading.kind === "fan" ? "fan" : "temperature",
+        text: sensorText,
+        reserve: "",
+        vtext: sensorText,
+        vsecond: "",
+        level: 1
+      })
+    }
+    return out
   }
 
   function fanSummary() {
@@ -254,12 +327,11 @@ WidgetButton {
   labelVisible: false
   hasVisualContent: true
   text: def.icon
-  horizontalMargin: 5
+  horizontalMargin: root.pillMode || root.meterMode ? 3 : 5
   fixedWidth: vertical ? -1 : content.implicitWidth + scaledHorizontalMargin * 2
   fixedHeight: vertical ? Math.max(Style.bar.iconSlot, stack.implicitHeight + Style.space(7)) : -1
   readonly property var indicator: ready ? Model.labelSignal(module, snap, gpu, disksSource) : null
-  readonly property color labelColor: !indicator || !Model.flag(settings, "pressureLabels") ? foreground
-    : indicator.level === 2 ? service.danger : indicator.level === 1 ? service.warn : foreground
+  readonly property color labelColor: foreground
   tooltipText: tooltip() + (indicator && module !== "gpu" && module !== "gpuMemory" ? "\n" + indicator.text : "")
 
   onPressed: function(button) { root.activated(root.module, button) }
@@ -282,23 +354,52 @@ WidgetButton {
     id: content
     visible: !root.vertical
     anchors.centerIn: parent
-    spacing: Style.space(4)
+    spacing: root.pillMode || root.meterMode ? Style.space(3) : Style.space(4)
+
+    // Capsule readouts: one capsule per metric (or per selected sensor).
+    Repeater {
+      model: !root.vertical && root.pillMode ? root.pillItems.length : 0
+
+      delegate: BarPill {
+        id: pill
+        required property int index
+        readonly property var item: root.pillItems[index] || ({})
+        barSize: root.barSize
+        stat: String(item.stat || root.moduleIconStat)
+        text: String(item.text || "")
+        reserveText: String(item.reserve === undefined ? "" : item.reserve)
+        fillColor: root.pillFill
+        inkColor: root.pillInk
+        fontFamily: root.fontFamily
+        inkHeight: Math.max(9, Style.bar.iconSize)
+        iconLevel: item.level === undefined ? 1 : item.level
+        hovered: root.tooltipHovered
+        scale: root.pressScale
+        anchors.verticalCenter: parent.verticalCenter
+      }
+    }
+
+    // Compact meter readouts: icon and slim vertical gauge, no digits.
+    Loader {
+      active: !root.vertical && root.meterMode && root.showMeter
+      visible: active
+      anchors.verticalCenter: parent.verticalCenter
+      sourceComponent: horizontalMeter
+      scale: root.pressScale
+    }
 
     // Every module but sensors: one label, then graph and/or figure.
-    Text {
-      visible: root.module !== "sensors" && root.labelMode === "icon"
-      textFormat: Text.PlainText
-      text: root.glyph
+    ModuleIcon {
+      visible: !root.pillMode && !root.meterMode && root.module !== "sensors" && root.labelMode === "icon"
+      stat: root.moduleIconStat
       color: root.labelColor
-      font.family: root.fontFamily
-      font.pixelSize: Style.bar.iconFont
-      renderType: Text.NativeRendering
+      inkHeight: Math.max(9, Style.bar.iconSize)
       anchors.verticalCenter: parent.verticalCenter
     }
 
     StackLabel {
       id: stackLabel
-      visible: root.module !== "sensors" && root.labelMode === "text"
+      visible: !root.pillMode && !root.meterMode && root.module !== "sensors" && root.labelMode === "text"
       text: root.shortLabel || root.def.short || root.def.label
       color: root.labelColor
       fontFamily: root.fontFamily
@@ -308,7 +409,7 @@ WidgetButton {
     }
 
     Text {
-      visible: root.module !== "sensors" && root.labelMode === "inline"
+      visible: !root.pillMode && !root.meterMode && root.module !== "sensors" && root.labelMode === "inline"
       textFormat: Text.PlainText
       text: root.shortLabel || root.def.short || root.def.label
       color: root.labelColor
@@ -349,7 +450,7 @@ WidgetButton {
 
     // Sensors: a glyph + figure pair per selected sensor.
     Repeater {
-      model: !root.vertical && root.module === "sensors" ? root.sensorReadings.length : 0
+      model: !root.vertical && !root.pillMode && root.module === "sensors" ? root.sensorReadings.length : 0
 
       delegate: Row {
         id: sensorPair
@@ -358,14 +459,11 @@ WidgetButton {
         spacing: Style.space(3)
         anchors.verticalCenter: parent.verticalCenter
 
-        Text {
+        ModuleIcon {
           visible: root.labelMode === "icon"
-          textFormat: Text.PlainText
-          text: sensorPair.reading.icon || "󰔏"
+          stat: sensorPair.reading.kind === "fan" ? "fan" : "temperature"
           color: root.foreground
-          font.family: root.fontFamily
-          font.pixelSize: Style.bar.iconFont
-          renderType: Text.NativeRendering
+          inkHeight: Math.max(9, Style.bar.iconSize)
           anchors.verticalCenter: parent.verticalCenter
         }
 
@@ -422,11 +520,44 @@ WidgetButton {
     width: root.cellWidth
     spacing: Style.space(2)
 
+    Repeater {
+      model: root.vertical && root.pillMode ? root.pillItems.length : 0
+
+      delegate: BarPill {
+        id: verticalPill
+        required property int index
+        readonly property var item: root.pillItems[index] || ({})
+        vertical: true
+        width: root.cellWidth
+        barSize: root.barSize
+        stat: String(item.stat || root.moduleIconStat)
+        text: String(item.text || "")
+        reserveText: String(item.reserve === undefined ? "" : item.reserve)
+        verticalText: String(item.vtext || item.text || "")
+        verticalSecondary: String(item.vsecond || "")
+        fillColor: root.pillFill
+        inkColor: root.pillInk
+        fontFamily: root.fontFamily
+        inkHeight: Math.max(9, Style.bar.iconSize)
+        iconLevel: item.level === undefined ? 1 : item.level
+        hovered: root.tooltipHovered
+        scale: root.pressScale
+      }
+    }
+
     Loader {
-      active: root.vertical && root.module !== "sensors"
+      active: root.vertical && !root.pillMode && !root.meterMode && root.module !== "sensors"
       visible: active
       width: parent.width
       sourceComponent: root.labelMode === "icon" ? glyphLabel : acrossLabel
+    }
+
+    Loader {
+      active: root.vertical && root.meterMode && root.showMeter
+      visible: active
+      anchors.horizontalCenter: parent.horizontalCenter
+      sourceComponent: verticalMeter
+      scale: root.pressScale
     }
 
     Loader {
@@ -446,7 +577,7 @@ WidgetButton {
     // Network and disk speed: one rate per line, colored like its half of the
     // graph, since the arrows and R/W tags don't fit across the bar.
     Loader {
-      active: root.vertical && (root.showRates || (root.module === "network" && root.showText))
+      active: root.vertical && !root.pillMode && !root.meterMode && (root.showRates || (root.module === "network" && root.showText))
       visible: active
       width: parent.width
       sourceComponent: Column {
@@ -468,7 +599,7 @@ WidgetButton {
     }
 
     Loader {
-      active: root.vertical && root.showText && root.module !== "sensors" && root.module !== "network"
+      active: root.vertical && !root.pillMode && !root.meterMode && root.showText && root.module !== "sensors" && root.module !== "network"
       visible: active
       width: parent.width
       sourceComponent: FitText {
@@ -480,7 +611,7 @@ WidgetButton {
 
     // Sensors: a label and figure per selected sensor, one under another.
     Repeater {
-      model: root.vertical && root.module === "sensors" ? root.sensorReadings.length : 0
+      model: root.vertical && !root.pillMode && !root.meterMode && root.module === "sensors" ? root.sensorReadings.length : 0
 
       delegate: Column {
         id: sensorStack
@@ -497,16 +628,12 @@ WidgetButton {
           font.bold: true
         }
 
-        Text {
+        ModuleIcon {
           visible: root.labelMode === "icon"
-          width: parent.width
-          horizontalAlignment: Text.AlignHCenter
-          textFormat: Text.PlainText
-          text: sensorStack.reading.icon || "󰔏"
+          stat: sensorStack.reading.kind === "fan" ? "fan" : "temperature"
           color: root.foreground
-          font.family: root.fontFamily
-          font.pixelSize: Style.bar.iconFont
-          renderType: Text.NativeRendering
+          inkHeight: Math.max(9, Style.bar.iconSize)
+          anchors.horizontalCenter: parent.horizontalCenter
         }
 
         FitText {
@@ -544,14 +671,35 @@ WidgetButton {
   Component {
     id: glyphLabel
 
-    Text {
-      textFormat: Text.PlainText
-      horizontalAlignment: Text.AlignHCenter
-      text: root.glyph
+    ModuleIcon {
+      stat: root.moduleIconStat
       color: root.labelColor
-      font.family: root.fontFamily
-      font.pixelSize: Style.bar.iconFont
-      renderType: Text.NativeRendering
+      inkHeight: Math.max(9, Style.bar.iconSize)
+    }
+  }
+
+  Component {
+    id: horizontalMeter
+
+    BarMeter {
+      stat: root.moduleIconStat
+      value: root.ringValue
+      color: root.gaugeColor
+      foreground: root.foreground
+      inkHeight: Math.max(9, Style.bar.iconSize)
+    }
+  }
+
+  Component {
+    id: verticalMeter
+
+    BarMeter {
+      vertical: true
+      stat: root.moduleIconStat
+      value: root.ringValue
+      color: root.gaugeColor
+      foreground: root.foreground
+      inkHeight: Math.max(9, Style.bar.iconSize)
     }
   }
 
@@ -584,21 +732,6 @@ WidgetButton {
         return [root.module === "memory" ? (root.hist.memUsed || []) : (root.module === "gpuMemory" ? root.gpuMemorySeries : root.gpuSeries)]
       }
       colors: root.module === "gpuMemory" ? [root.s2] : (root.wattMode ? [root.s1] : [root.s1, root.s2])
-      sampleColors: {
-        if (root.wattMode) {
-          if (!(root.wattLimit > 0)) return []
-          var raw = root.module === "cpu" ? (root.hist.powerCpu || []) : root.gpuPowerSeries
-          return [Model.powerHistoryColors(raw, root.wattLimit, root.settings, root.lightTheme)]
-        }
-        if (root.module === "cpu") {
-          var grades = Model.utilizationHistoryColors(root.hist.cpuTotal, root.settings, root.lightTheme)
-          return [grades, grades]
-        }
-        if (root.module === "memory") return [Model.utilizationHistoryColors(root.hist.memUsed, root.settings, root.lightTheme)]
-        if (root.module === "gpu") return [Model.utilizationHistoryColors(root.gpuSeries, root.settings, root.lightTheme)]
-        if (root.module === "gpuMemory") return [Model.utilizationHistoryColors(root.gpuMemorySeries, root.settings, root.lightTheme)]
-        return []
-      }
       baselineColor: Util.alpha(root.foreground, 0.28)
     }
   }
