@@ -162,8 +162,9 @@ function barPlacementFor(layoutOrConfig, id, location) {
 }
 
 // Move a widget entry to a named placement in place, keeping every setting on
-// the entry. "tray" puts it first in the drawer; "right" before the tray, "left"
-// after the workspaces, and "center" at the end of the center box.
+// the entry. "tray" puts it at the end (rightmost) of the drawer; "right"
+// before the tray, "left" after the workspaces, and "center" at the end of the
+// center box.
 function moveBarEntryInLayout(layout, id, fromSection, fromIndex, target) {
   if (!layout || typeof layout !== "object" || BAR_PLACEMENTS.indexOf(target) === -1) return false
   var location = barEntryLocation(layout, id, fromSection !== undefined && fromSection !== null
@@ -173,7 +174,7 @@ function moveBarEntryInLayout(layout, id, fromSection, fromIndex, target) {
   var entry = layout[location.section].splice(location.index, 1)[0]
   if (!Array.isArray(layout[target])) layout[target] = []
   var dest = layout[target]
-  var insertAt = target === "tray" ? 0 : dest.length
+  var insertAt = dest.length
   if (target === "left") {
     for (var l = 0; l < dest.length; l++) {
       if (dest[l] && String(dest[l].id) === "omarchy.workspaces") { insertAt = l + 1; break }

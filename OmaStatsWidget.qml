@@ -160,45 +160,10 @@ Panel {
     if (bar && typeof bar.run === "function") {
       var command = "omarchy bar move " + moduleName + " --section " + target
       if (target === "right") bar.run(command + " --before omarchy.tray || " + command)
-      else bar.run(target === "tray" ? command + " --index 0" : command)
+      else bar.run(command)
       return true
     }
     return false
-  }
-
-  // Omarchy puts drawer widgets after the app icons on an end-fixed tray.
-  // Swap the two groups inside the drawer while OmaStats is hosted there.
-  readonly property Item trayWidget: {
-    if (barPlacement !== "tray") return null
-    var node = root.parent
-    while (node) {
-      if (node.moduleName === "omarchy.tray" && node.sectionHost !== undefined
-          && node.fixedAtStart === false) return node
-      node = node.parent
-    }
-    return null
-  }
-  readonly property Item traySection: trayWidget ? trayWidget.sectionHost : null
-  readonly property Item trayIcons: {
-    if (!traySection || !traySection.parent) return null
-    var children = traySection.parent.children
-    if (children.length !== 2) return null
-    var sibling = children[0] === traySection ? children[1] : children[0]
-    return sibling && sibling.spacing !== undefined ? sibling : null
-  }
-  Binding {
-    target: root.traySection
-    property: root.vertical ? "y" : "x"
-    value: 0
-    when: !!root.trayIcons
-    restoreMode: Binding.RestoreBindingOrValue
-  }
-  Binding {
-    target: root.trayIcons
-    property: root.vertical ? "y" : "x"
-    value: root.traySection ? (root.vertical ? root.traySection.implicitHeight : root.traySection.implicitWidth) : 0
-    when: !!root.traySection && !!root.trayIcons
-    restoreMode: Binding.RestoreBindingOrValue
   }
 
   function showTab(id) {

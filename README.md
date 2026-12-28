@@ -232,8 +232,8 @@ Open the panel and click the gear at the right end of the tab strip (or press `s
 
 - **Bar**: move the widget with **Position** to the left, center, right or
   system tray area of the bar. **Right** keeps the readouts visible beside the
-  tray. **System tray** shows them first on the left inside the open drawer,
-  before the other tray widgets and app icons. Pick a **View** preset
+  tray. **System tray** shows them rightmost inside the open drawer, after the
+  tray app icons and other tray widgets. Pick a **View** preset
   (**Minimal**: CPU and memory; **Standard**: CPU, memory, network and disks;
   **Everything**), or toggle individual readouts in the grid to choose exactly
   what appears. Enabled readouts can be
