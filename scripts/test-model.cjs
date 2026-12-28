@@ -694,12 +694,12 @@ test("bar placement moves the widget between sections and keeps its settings", (
   assert.equal(model.barPlacementFor({ layout }, "crmne.omastats"), "center");
 
   assert.equal(model.moveBarEntryInLayout(layout, "crmne.omastats", "", -1, "tray"), true);
-  assert.deepEqual(plain(layout.right.map(e => e.id)), ["crmne.omastats", "omarchy.tray", "omarchy.power"]);
-  assert.deepEqual(plain(layout.tray.map(e => e.id)), ["superwhisper.panel"]);
+  assert.deepEqual(plain(layout.right.map(e => e.id)), ["omarchy.tray", "omarchy.power"]);
+  assert.deepEqual(plain(layout.tray.map(e => e.id)), ["superwhisper.panel", "crmne.omastats"]);
   assert.equal(model.barPlacementFor({ layout }, "crmne.omastats"), "tray");
 
   assert.equal(model.moveBarEntryInLayout(layout, "crmne.omastats", "", -1, "right"), true);
-  assert.deepEqual(plain(layout.right.map(e => e.id)), ["omarchy.tray", "crmne.omastats", "omarchy.power"]);
+  assert.deepEqual(plain(layout.right.map(e => e.id)), ["crmne.omastats", "omarchy.tray", "omarchy.power"]);
   assert.equal(model.barPlacementFor({ layout }, "crmne.omastats"), "right");
 
   assert.equal(model.moveBarEntryInLayout(layout, "crmne.omastats", "", -1, "right"), true);

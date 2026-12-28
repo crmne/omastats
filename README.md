@@ -231,8 +231,8 @@ x86-64); `make verify-arm64` does the same for the portable ARM64 build.
 Open the panel and click the gear at the right end of the tab strip (or press `s`).
 
 - **Bar**: move the widget with **Position** to the left, center, right or
-  system tray area of the bar. The system tray position sits immediately before
-  the tray at the leftmost side of its icons. Pick a **View** preset
+  system tray area of the bar. The system tray position lives inside the tray
+  drawer at the leftmost side of the tray icons. Pick a **View** preset
   (**Minimal**: CPU and memory; **Standard**: CPU, memory, network and disks;
   **Everything**), or toggle individual readouts in the grid to choose exactly
   what appears. Enabled readouts can be
