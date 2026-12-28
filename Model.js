@@ -146,24 +146,50 @@ function placementForSection(section) {
   return "right"
 }
 
-// Move a widget entry between bar sections in place, keeping every setting on
-// the entry. Returns false when no matching entry exists or the placement is
-// unknown.
+// The placement the Settings page should show for a widget: an entry placed
+// immediately before the tray, or inside the tray drawer, reads as "tray".
+function barPlacementFor(layoutOrConfig, id, location) {
+  var layout = layoutOrConfig && layoutOrConfig.layout ? layoutOrConfig.layout : (layoutOrConfig || {})
+  var found = barEntryLocation(layout, id, location)
+  if (!found) return "right"
+  if (found.section === "tray") return "tray"
+  var entries = layout[found.section]
+  var next = Array.isArray(entries) ? entries[found.index + 1] : null
+  if (next && String(next.id) === "omarchy.tray") return "tray"
+  return placementForSection(found.section)
+}
+
+// Move a widget entry to a named placement in place, keeping every setting on
+// the entry. "tray" puts it immediately before the tray widget (the leftmost
+// side of the tray), falling back to the tray drawer when no tray exists.
+// "right" puts it just after the tray, "left" after the workspaces, and
+// "center" at the end of the center box.
 function moveBarEntryInLayout(layout, id, fromSection, fromIndex, target) {
   if (!layout || typeof layout !== "object" || BAR_PLACEMENTS.indexOf(target) === -1) return false
   var location = barEntryLocation(layout, id, fromSection !== undefined && fromSection !== null
     ? { section: String(fromSection), index: Number(fromIndex) } : null)
   if (!location) return false
-  if (location.section === target) return true
+  var destSection = target
+  if (target === "tray") {
+    var tray = barEntryLocation(layout, "omarchy.tray", null)
+    destSection = tray ? tray.section : "tray"
+  }
+  if (!Array.isArray(layout[location.section])) return false
   var entry = layout[location.section].splice(location.index, 1)[0]
-  if (!Array.isArray(layout[target])) layout[target] = []
-  var dest = layout[target]
-  var anchors = { left: "omarchy.workspaces", right: "omarchy.tray" }
+  if (!Array.isArray(layout[destSection])) layout[destSection] = []
+  var dest = layout[destSection]
   var insertAt = dest.length
-  var anchor = anchors[target]
-  if (anchor) {
-    for (var i = 0; i < dest.length; i++) {
-      if (dest[i] && String(dest[i].id) === anchor) { insertAt = i + 1; break }
+  if (target === "tray") {
+    for (var t = 0; t < dest.length; t++) {
+      if (dest[t] && String(dest[t].id) === "omarchy.tray") { insertAt = t; break }
+    }
+  } else if (target === "left") {
+    for (var l = 0; l < dest.length; l++) {
+      if (dest[l] && String(dest[l].id) === "omarchy.workspaces") { insertAt = l + 1; break }
+    }
+  } else if (target === "right") {
+    for (var r = 0; r < dest.length; r++) {
+      if (dest[r] && String(dest[r].id) === "omarchy.tray") { insertAt = r + 1; break }
     }
   }
   dest.splice(insertAt, 0, entry)

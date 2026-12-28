@@ -681,20 +681,26 @@ test("bar placement moves the widget between sections and keeps its settings", (
   assert.deepEqual(plain(model.barEntryLocation({ layout }, "crmne.omastats")), { section: "right", index: 1 });
   assert.equal(model.barEntryLocation({ layout }, "missing"), null);
   assert.deepEqual(plain(model.barEntryLocation({ layout }, "omarchy.tray", { section: "right", index: 0 })), { section: "right", index: 0 });
+  assert.equal(model.barPlacementFor({ layout }, "crmne.omastats"), "right");
 
   assert.equal(model.moveBarEntryInLayout(layout, "crmne.omastats", "", -1, "left"), true);
   assert.deepEqual(plain(layout.left.map(e => e.id)), ["omarchy.menu", "omarchy.workspaces", "crmne.omastats"]);
   assert.equal(layout.left[2].modules, "cpu,memory");
   assert.ok(!layout.right.some(e => e.id === "crmne.omastats"));
+  assert.equal(model.barPlacementFor({ layout }, "crmne.omastats"), "left");
 
   assert.equal(model.moveBarEntryInLayout(layout, "crmne.omastats", "", -1, "center"), true);
   assert.deepEqual(plain(layout.center.map(e => e.id)), ["omarchy.clock", "crmne.omastats"]);
+  assert.equal(model.barPlacementFor({ layout }, "crmne.omastats"), "center");
 
   assert.equal(model.moveBarEntryInLayout(layout, "crmne.omastats", "", -1, "tray"), true);
-  assert.deepEqual(plain(layout.tray.map(e => e.id)), ["superwhisper.panel", "crmne.omastats"]);
+  assert.deepEqual(plain(layout.right.map(e => e.id)), ["crmne.omastats", "omarchy.tray", "omarchy.power"]);
+  assert.deepEqual(plain(layout.tray.map(e => e.id)), ["superwhisper.panel"]);
+  assert.equal(model.barPlacementFor({ layout }, "crmne.omastats"), "tray");
 
   assert.equal(model.moveBarEntryInLayout(layout, "crmne.omastats", "", -1, "right"), true);
   assert.deepEqual(plain(layout.right.map(e => e.id)), ["omarchy.tray", "crmne.omastats", "omarchy.power"]);
+  assert.equal(model.barPlacementFor({ layout }, "crmne.omastats"), "right");
 
   assert.equal(model.moveBarEntryInLayout(layout, "crmne.omastats", "", -1, "right"), true);
   assert.equal(model.moveBarEntryInLayout(layout, "crmne.omastats", "", -1, "middle"), false);
@@ -702,6 +708,14 @@ test("bar placement moves the widget between sections and keeps its settings", (
 
   const trayConfig = { layout: { tray: [{ id: "crmne.omastats", modules: "cpu" }] } };
   assert.deepEqual(plain(model.savedBarSettings(trayConfig, "crmne.omastats", null)), { modules: "cpu" });
+  assert.equal(model.barPlacementFor(trayConfig, "crmne.omastats"), "tray");
+  assert.equal(model.moveBarEntryInLayout(trayConfig.layout, "crmne.omastats", "", -1, "left"), true);
+  assert.deepEqual(plain(trayConfig.layout.left.map(e => e.id)), ["crmne.omastats"]);
+
+  // Without a tray widget, System tray falls back to the tray drawer.
+  const noTray = { layout: { right: [{ id: "crmne.omastats" }] } };
+  assert.equal(model.moveBarEntryInLayout(noTray.layout, "crmne.omastats", "", -1, "tray"), true);
+  assert.deepEqual(plain(noTray.layout.tray.map(e => e.id)), ["crmne.omastats"]);
 });
 
 test("the bar shows discrete GPUs unless told otherwise", () => {

@@ -140,12 +140,7 @@ Panel {
   // layout directly; older bars fall back to `omarchy bar move`.
   readonly property var barLayoutConfig: bar && bar.layoutConfig
     ? bar.layoutConfig : (bar && bar.shell && bar.shell.barConfig ? bar.shell.barConfig.layout : null)
-  readonly property string barPlacement: {
-    var here = locateSelf()
-    var found = here && here.section ? here
-      : Model.barEntryLocation(barLayoutConfig || ({}), moduleName, null)
-    return Model.placementForSection(found ? found.section : "right")
-  }
+  readonly property string barPlacement: Model.barPlacementFor(barLayoutConfig || ({}), moduleName, locateSelf())
 
   function setBarPlacement(target) {
     target = String(target || "")
@@ -163,7 +158,10 @@ Panel {
       if (moved) return true
     }
     if (bar && typeof bar.run === "function") {
-      bar.run("omarchy bar move " + moduleName + " --section " + target)
+      var command = target === "tray"
+        ? "omarchy bar move " + moduleName + " --before omarchy.tray || omarchy bar move " + moduleName + " --section tray"
+        : "omarchy bar move " + moduleName + " --section " + target
+      bar.run(command)
       return true
     }
     return false
