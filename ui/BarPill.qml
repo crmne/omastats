@@ -22,7 +22,7 @@ Item {
   property bool hovered: false
 
   readonly property real pillHeight: Math.max(Style.space(16), barSize - Style.space(6))
-  readonly property real padX: root.vertical ? Style.space(1) : Style.space(7)
+  readonly property real padX: root.vertical ? Style.space(1) : 0
   readonly property real padY: Style.space(3)
   // The disk drawing leaves more empty space on either side of its live area,
   // so trim its width to the drawing and tighten the gap to the figure.

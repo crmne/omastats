@@ -271,7 +271,7 @@ WidgetButton {
       return [{
         stat: "",
         text: ready ? up + " " + down : "…",
-        reserve: highlightEnabled ? "↑999K ↓999K" : "",
+        reserve: "",
         vtext: up,
         vsecond: down,
         level: 1
@@ -291,7 +291,7 @@ WidgetButton {
       return [{
         stat: pillIconStat,
         text: pillText,
-        reserve: module === "disks" ? pillReserveText : "",
+        reserve: module === "disks" && diskShow !== "used" ? pillReserveText : "",
         vtext: verticalText,
         vsecond: verticalSecondary,
         level: module === "battery" && battery ? Model.num(battery.percent) / 100 : 1
@@ -381,7 +381,7 @@ WidgetButton {
   labelVisible: false
   hasVisualContent: true
   text: def.icon
-  horizontalMargin: root.pillMode || root.meterMode ? 3 : 5
+  horizontalMargin: root.meterMode ? 3 : 5
   fixedWidth: vertical ? -1 : content.implicitWidth + scaledHorizontalMargin * 2
   fixedHeight: vertical ? Math.max(Style.bar.iconSlot, stack.implicitHeight + Style.space(7)) : -1
   readonly property var indicator: ready ? Model.labelSignal(module, snap, gpu, disksSource) : null
