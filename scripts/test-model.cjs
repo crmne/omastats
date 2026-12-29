@@ -410,6 +410,11 @@ test("CPU and GPU bar looks include wattage options and other modules fold them 
   assert.deepEqual(plain(model.powerHistoryColors([20, 100], 0, enabled)), []);
 });
 
+test("memory readouts show a RAM stick, not a second chip like the CPU's", () => {
+  assert.equal(model.moduleDef("memory").icon, "\uefc5");
+  assert.equal(model.moduleDef("gpuMemory").icon, "V\uefc5");
+});
+
 test("bar label mode keeps inline and falls back to stacked letters", () => {
   assert.equal(model.barLabelMode("text"), "text");
   assert.equal(model.barLabelMode("inline"), "inline");
