@@ -39,7 +39,7 @@ jobs:
   packaging:
     permissions:
       contents: write
-    uses: crmne/native-packages/.github/workflows/package.yml@76cc4b13f7d7cb02bfe69d520b90623bfe9c1f51 # v0.16.1
+    uses: crmne/native-packages/.github/workflows/package.yml@1fe2b110c7bd22e52c1f482a26251669e6a38e97 # v0.18.0
     with:
       version: ${{ inputs.version || '' }}
       publish: ${{ inputs.publish == true && inputs.version != '' }}
