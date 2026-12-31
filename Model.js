@@ -6,7 +6,7 @@
 var MODULES = [
   { id: "cpu",     icon: "󰻠", short: "CPU", label: "CPU",     page: "CpuPage.qml",     graph: true,  ring: true, watts: true },
   { id: "gpu",     icon: "󰢮", short: "GPU", label: "GPU",     page: "GpuPage.qml",     graph: true,  ring: true, watts: true },
-  { id: "memory",  icon: "󰍛", short: "MEM", label: "Memory",  page: "MemoryPage.qml",  graph: true,  ring: true },
+  { id: "memory",  icon: "", short: "MEM", label: "Memory",  page: "MemoryPage.qml",  graph: true,  ring: true },
   { id: "disks",   icon: "󰋊", short: "DSK", label: "Disks",   page: "DisksPage.qml",   graph: true,  ring: true },
   { id: "network", icon: "󰛳", short: "NET", label: "Network", page: "NetworkPage.qml", graph: true,  ring: false },
   { id: "sensors", icon: "󰔏", short: "SEN", label: "Sensors", page: "SensorsPage.qml", graph: false, ring: false },
@@ -938,7 +938,7 @@ function moveInList(list, id, delta) {
 }
 
 function moduleDef(id) {
-  if (id === "gpuMemory") return { id: "gpuMemory", icon: "V󰍛", short: "VRM", label: "VRAM", page: "GpuPage.qml", graph: true, ring: true }
+  if (id === "gpuMemory") return { id: "gpuMemory", icon: "V", short: "VRM", label: "VRAM", page: "GpuPage.qml", graph: true, ring: true }
   for (var i = 0; i < MODULES.length; i++) if (MODULES[i].id === id) return MODULES[i]
   return MODULES[0]
 }
