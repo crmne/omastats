@@ -568,7 +568,9 @@ function labelSignal(module, snapshot, gpu, disk) {
 // or leaves disk throughput ungraded. Rate limits are entered in MiB/s.
 function highlightLimits(settings, key) {
   var text = String(settingValue(settings, key)).trim()
+  if (!text) return null
   if (typeof SETTINGS[key] === "number") {
+    if (!/^(?:\d+\.?\d*|\.\d+)$/.test(text)) return null
     var rate = Number(text)
     return isFinite(rate) && rate >= 0 && rate <= 1000000 ? rate : null
   }
@@ -613,7 +615,7 @@ function barHighlightSignals(module, snapshot, settings, disk, diskShow) {
       var limit = limits(direction.key)
       if (limit > 0) {
         rate(id, direction.field, direction.label, network[direction.field], limit)
-      } else if (link && link.speed > 0 && valid(link[direction.field])) {
+      } else if (link && valid(link.speed) && link.speed > 0 && valid(link[direction.field])) {
         add(id + ":" + link.speed, direction.field, direction.label + " link use", link[direction.field] * 800 / (link.speed * 1000000),
           [80, 95], "percent")
       }
@@ -640,6 +642,7 @@ function barHighlightSignals(module, snapshot, settings, disk, diskShow) {
       Object.keys(drives).forEach(function(name) {
         if (disk !== "all" && disk !== name) return
         var drive = drives[name]
+        if (!drive) return
         var rotational = volumes.some(function(volume) { return volume.disk === name && volume.rotational })
         var warning = rotational ? 100 : 20
         // An idle drive has no request to time; a busy drive with no
@@ -677,14 +680,21 @@ function advanceBarHighlights(previous, signals, now, interval) {
         && item.limits[0] === signal.limits[0] && item.limits[1] === signal.limits[1]
     })
     if (signal.available === false) {
-      if (old) next.push(Object.assign({}, old, { value: null, available: false }))
+      if (old) {
+        var paused = old.bands.map(function(band) {
+          return { active: band.active, since: band.since === null ? null : band.since + gap }
+        })
+        next.push(Object.assign({}, old, { value: null, available: false, bands: paused }))
+      }
       return
     }
     var bands = signal.limits.map(function(limit, index) {
       var band = old ? old.bands[index] : { active: false, since: null }
       var changing = band.active ? signal.value < limit * 0.95 : signal.value >= limit
       if (!changing) return { active: band.active, since: null }
-      var since = band.since === null ? now : band.since
+      // Pause elapsed timer time across unavailable samples so unknown gaps
+      // cannot trigger activation or recovery early.
+      var since = band.since === null ? now : band.since + (old && old.available === false ? gap : 0)
       if (Math.round((now - since) * 1000) >= (band.active ? 3000 : 5000))
         return { active: !band.active, since: null }
       return { active: band.active, since: since }

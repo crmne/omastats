@@ -151,6 +151,22 @@ Column {
     if (host) host.searchActive = focusedEditors > 0
   }
 
+  Component.onDestruction: if (focusedEditors > 0 && host) host.searchActive = false
+
+  function moveShownModule(id, delta) {
+    var shownAt = shownModules.indexOf(id)
+    var targetAt = shownAt + delta
+    if (shownAt === -1 || targetAt < 0 || targetAt >= shownModules.length) return
+    var list = barModules.slice()
+    var from = list.indexOf(id)
+    var to = list.indexOf(shownModules[targetAt])
+    if (from === -1 || to === -1) return
+    var tmp = list[from]
+    list[from] = list[to]
+    list[to] = tmp
+    set("modules", list.join(","))
+  }
+
   function setModuleEnabled(id, enabled) {
     var list = barModules.slice()
     var at = list.indexOf(id)
@@ -348,7 +364,7 @@ Column {
               foreground: root.foreground
               fontFamily: root.fontFamily
               size: Style.space(22)
-              onClicked: root.set("modules", Model.moveInList(root.barModules, moduleRow.moduleId, -1).join(","))
+              onClicked: root.moveShownModule(moduleRow.moduleId, -1)
             }
 
             PanelActionButton {
@@ -358,7 +374,7 @@ Column {
               foreground: root.foreground
               fontFamily: root.fontFamily
               size: Style.space(22)
-              onClicked: root.set("modules", Model.moveInList(root.barModules, moduleRow.moduleId, 1).join(","))
+              onClicked: root.moveShownModule(moduleRow.moduleId, 1)
             }
           }
         }

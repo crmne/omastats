@@ -39,6 +39,7 @@ Column {
   property string picked: ""
   readonly property string requestedDisk: host ? host.requestedDisk || "" : ""
   onRequestedDiskChanged: picked = requestedDisk
+  Component.onCompleted: if (requestedDisk !== "") picked = requestedDisk
   readonly property string source: Model.resolveDisk(snap, Model.settingValue(settings, "disksSource"))
   readonly property string selected: picked !== "" ? picked : source
   readonly property bool singleDisk: selected !== "all" && !!perDisk[selected]

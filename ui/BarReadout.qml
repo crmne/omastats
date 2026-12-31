@@ -138,7 +138,9 @@ WidgetButton {
   property var highlightState: null
   readonly property var activeHighlights: highlightEnabled && ready && highlightState
     ? highlightState.signals.filter(function(signal) { return signal.level > 0 }).sort(function(a, b) {
-      return b.level - a.level || b.value / b.limits[b.level - 1] - a.value / a.limits[a.level - 1]
+      var ar = a.available === false || a.value === null ? -1 : a.value / a.limits[a.level - 1]
+      var br = b.available === false || b.value === null ? -1 : b.value / b.limits[b.level - 1]
+      return b.level - a.level || br - ar
     }) : []
   readonly property bool lightPill: foreground.hslLightness > 0.58
   readonly property int pillSeverity: highlightLevel()
@@ -162,6 +164,7 @@ WidgetButton {
 
   onSnapChanged: if (highlightEnabled) Qt.callLater(sampleHighlights)
   onReadyChanged: if (highlightEnabled) Qt.callLater(sampleHighlights)
+  onSettingsChanged: if (highlightEnabled) Qt.callLater(sampleHighlights)
   onHighlightEnabledChanged: Qt.callLater(sampleHighlights)
   onDisksSourceChanged: if (highlightEnabled) Qt.callLater(sampleHighlights)
   onDiskShowChanged: if (highlightEnabled) Qt.callLater(sampleHighlights)
@@ -395,8 +398,7 @@ WidgetButton {
       return activeHighlights.slice(0, 3).map(Model.barHighlightText).join("\n") + "\n"
     if (highlightEnabled && ready && module === "network") {
       if (net.online === false) return "Network disconnected\n"
-      var signals = highlightState ? highlightState.signals : []
-      if (signals.length < 2) return "Network highlight needs a link speed or rate limit\n"
+      if (highlightState && highlightState.signals.length < 2) return "Network highlight needs a link speed or rate limit\n"
     }
     return ""
   }

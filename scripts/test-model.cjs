@@ -1026,7 +1026,7 @@ test("disk highlights identify a full volume and use separate disk latency and r
   assert.equal(readings("missing", "both").length, 0);
 });
 
-test("busy disk with unavailable latency preserves active highlight state without inventing a warning", () => {
+test("busy disk with unavailable latency preserves active state and pauses timers", () => {
   const reading = (latency, busy) => model.barHighlightSignals(
     "disks",
     { disks: { perDisk: { nvme0n1: { latency, busy } }, volumes: [] } },
@@ -1058,21 +1058,75 @@ test("busy disk with unavailable latency preserves active highlight state withou
   state = model.advanceBarHighlights(state, reading(10, 20), 11, 1);
   assert.equal(state.signals[0].level, 0);
 
-  // Pending activation state is also preserved across an unavailable sample.
+  // Recovery timer pauses across unavailable samples instead of clearing early.
+  let recovering = model.advanceBarHighlights(null, reading(90, 100), 0, 1);
+  for (let t = 1; t <= 5; t++) recovering = model.advanceBarHighlights(recovering, reading(90, 100), t, 1);
+  recovering = model.advanceBarHighlights(recovering, reading(10, 20), 6, 1);
+  recovering = model.advanceBarHighlights(recovering, reading(10, 20), 7, 1); // 1s valid low
+  for (let t = 8; t <= 10; t++) {
+    recovering = model.advanceBarHighlights(recovering, reading(null, 100), t, 1);
+    assert.equal(recovering.signals[0].level, 2);
+  }
+  recovering = model.advanceBarHighlights(recovering, reading(10, 20), 11, 1); // still 1s valid low
+  assert.equal(recovering.signals[0].level, 2);
+  recovering = model.advanceBarHighlights(recovering, reading(10, 20), 12, 1); // 2s valid low
+  assert.equal(recovering.signals[0].level, 2);
+  recovering = model.advanceBarHighlights(recovering, reading(10, 20), 13, 1); // 3s valid low
+  assert.equal(recovering.signals[0].level, 0);
+
+  // Pending activation pauses across unavailable samples and never triggers early.
   let pending = model.advanceBarHighlights(null, reading(90, 100), 0, 1);
-  const since = pending.signals[0].bands[1].since;
-  pending = model.advanceBarHighlights(pending, reading(null, 100), 1, 1);
-  assert.equal(pending.signals[0].level, 0);
-  assert.equal(pending.signals[0].bands[1].since, since);
+  for (let t = 1; t <= 5; t++) {
+    pending = model.advanceBarHighlights(pending, reading(null, 100), t, 1);
+    assert.equal(pending.signals[0].level, 0);
+    assert.equal(pending.signals[0].available, false);
+    assert.equal(pending.signals[0].bands[1].since, t);
+  }
+  // Returning valid sample at t=6 still has 0s elapsed, so it needs 5 more seconds.
+  for (let t = 6; t <= 10; t++) {
+    pending = model.advanceBarHighlights(pending, reading(90, 100), t, 1);
+    assert.equal(pending.signals[0].level, 0);
+  }
+  pending = model.advanceBarHighlights(pending, reading(90, 100), 11, 1);
+  assert.equal(pending.signals[0].level, 2);
+
+  // Partially accumulated activation resumes from its paused elapsed time.
+  let partial = model.advanceBarHighlights(null, reading(90, 100), 0, 1);
+  partial = model.advanceBarHighlights(partial, reading(90, 100), 1, 1);
+  partial = model.advanceBarHighlights(partial, reading(90, 100), 2, 1); // 2s valid high
+  partial = model.advanceBarHighlights(partial, reading(null, 100), 3, 1);
+  partial = model.advanceBarHighlights(partial, reading(null, 100), 4, 1);
+  partial = model.advanceBarHighlights(partial, reading(90, 100), 5, 1); // still 2s valid high
+  assert.equal(partial.signals[0].level, 0);
+  partial = model.advanceBarHighlights(partial, reading(90, 100), 6, 1); // 3s
+  partial = model.advanceBarHighlights(partial, reading(90, 100), 7, 1); // 4s
+  assert.equal(partial.signals[0].level, 0);
+  partial = model.advanceBarHighlights(partial, reading(90, 100), 8, 1); // 5s
+  assert.equal(partial.signals[0].level, 2);
+
+  // Null drive entries in perDisk are ignored without throwing.
+  assert.deepEqual(plain(model.barHighlightSignals(
+    "disks", { disks: { perDisk: { nvme0n1: null }, volumes: [] } }, {}, "all", "speed"
+  )), []);
 });
 
 test("highlight settings default to off and invalid threshold overrides fall back safely", () => {
   assert.equal(model.flag({}, "highlightUsage"), false);
   assert.equal(model.highlightLimits({ cpuHighlight: "95,85" }, "cpuHighlight"), null);
   assert.equal(model.highlightLimits({ uploadHighlight: -1 }, "uploadHighlight"), null);
+  for (const bad of ["", "   ", "0x10", "1e3", "+5", "Infinity", "NaN"])
+    assert.equal(model.highlightLimits({ uploadHighlight: bad }, "uploadHighlight"), null, bad);
+  assert.equal(model.highlightLimits({ uploadHighlight: "0" }, "uploadHighlight"), 0);
+  assert.equal(model.highlightLimits({ uploadHighlight: "12.5" }, "uploadHighlight"), 12.5);
+  assert.equal(model.highlightLimits({ uploadHighlight: ".5" }, "uploadHighlight"), 0.5);
+  assert.equal(model.highlightLimits({ uploadHighlight: "1000000" }, "uploadHighlight"), 1000000);
   assert.deepEqual(plain(model.highlightLimits({ cpuHighlight: "80, 90" }, "cpuHighlight")), [80, 90]);
   const signals = model.barHighlightSignals("memory", { mem: { total: 100, used: 84, cached: 20 } },
     { memoryHighlight: "85,200" });
   assert.deepEqual(plain(signals[0].limits), [85, 95]);
   assert.equal(signals[0].value, 84);
+  const infLink = model.barHighlightSignals("network", {
+    net: { default: "eth0", online: true, ifaces: [{ name: "eth0", up: true, speed: Infinity, rx: 1e9, tx: 0 }] }
+  }, {});
+  assert.equal(infLink.length, 0);
 });
