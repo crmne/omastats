@@ -1114,12 +1114,17 @@ test("highlight settings default to off and invalid threshold overrides fall bac
   assert.equal(model.flag({}, "highlightUsage"), false);
   assert.equal(model.highlightLimits({ cpuHighlight: "95,85" }, "cpuHighlight"), null);
   assert.equal(model.highlightLimits({ uploadHighlight: -1 }, "uploadHighlight"), null);
-  for (const bad of ["", "   ", "0x10", "1e3", "+5", "Infinity", "NaN"])
-    assert.equal(model.highlightLimits({ uploadHighlight: bad }, "uploadHighlight"), null, bad);
+  for (const bad of ["", "   ", "0x10", "1e3", "+5", "Infinity", "NaN", true, {}, Infinity, NaN])
+    assert.equal(model.highlightLimits({ uploadHighlight: bad }, "uploadHighlight"), null, String(bad));
   assert.equal(model.highlightLimits({ uploadHighlight: "0" }, "uploadHighlight"), 0);
   assert.equal(model.highlightLimits({ uploadHighlight: "12.5" }, "uploadHighlight"), 12.5);
   assert.equal(model.highlightLimits({ uploadHighlight: ".5" }, "uploadHighlight"), 0.5);
   assert.equal(model.highlightLimits({ uploadHighlight: "1000000" }, "uploadHighlight"), 1000000);
+  // Small decimal rate limits serialize as scientific notation numbers in shell.json.
+  const tiny = model.highlightLimits({ uploadHighlight: "0.0000001" }, "uploadHighlight");
+  assert.equal(tiny, 1e-7);
+  const persisted = JSON.parse(JSON.stringify({ uploadHighlight: tiny }));
+  assert.equal(model.highlightLimits(persisted, "uploadHighlight"), 1e-7);
   assert.deepEqual(plain(model.highlightLimits({ cpuHighlight: "80, 90" }, "cpuHighlight")), [80, 90]);
   const signals = model.barHighlightSignals("memory", { mem: { total: 100, used: 84, cached: 20 } },
     { memoryHighlight: "85,200" });

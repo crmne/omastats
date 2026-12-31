@@ -567,13 +567,17 @@ function labelSignal(module, snapshot, gpu, disk) {
 // Bar thresholds. A zero rate limit uses the link speed for network traffic
 // or leaves disk throughput ungraded. Rate limits are entered in MiB/s.
 function highlightLimits(settings, key) {
-  var text = String(settingValue(settings, key)).trim()
-  if (!text) return null
+  var raw = settingValue(settings, key)
   if (typeof SETTINGS[key] === "number") {
-    if (!/^(?:\d+\.?\d*|\.\d+)$/.test(text)) return null
-    var rate = Number(text)
+    if (typeof raw === "number") return isFinite(raw) && raw >= 0 && raw <= 1000000 ? raw : null
+    if (typeof raw !== "string") return null
+    var rateText = raw.trim()
+    if (!rateText || !/^(?:\d+\.?\d*|\.\d+)$/.test(rateText)) return null
+    var rate = Number(rateText)
     return isFinite(rate) && rate >= 0 && rate <= 1000000 ? rate : null
   }
+  var text = String(raw).trim()
+  if (!text) return null
   var parts = text.split(",").map(function(part) { return part.trim() })
   if (parts.length !== 2 || !parts.every(function(part) { return /^\d{1,3}$/.test(part) })) return null
   var warning = Number(parts[0]), critical = Number(parts[1])
