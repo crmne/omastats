@@ -65,7 +65,8 @@
       "barSensors": "cpu",
       "barGpus": "discrete",
       "showGpuMemory": false,
-      "barLabels": "text"
+      "barLabels": "text",
+      "hardwareLabels": false
     },
     "schema": [
       {
@@ -109,6 +110,13 @@
           "icon"
         ],
         "defaultValue": "text"
+      },
+      {
+        "key": "hardwareLabels",
+        "type": "boolean",
+        "label": "Drive model names",
+        "description": "Label drives and drive temperature sensors by their brand and model instead of kernel names like nvme0n1, NV0, or NVMe 1.",
+        "defaultValue": false
       },
       {
         "key": "barDisks",

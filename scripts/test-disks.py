@@ -152,6 +152,14 @@ class DiskTests(unittest.TestCase):
                          [("network", "//nuc.local/Music", "")])
         self.assertEqual(sampler.mount_keys, {90: "//nuc.local/Music"})
 
+    def test_disk_model_combines_useful_vendor_and_drops_generic_bus_names(self):
+        fmt = NAMESPACE["format_disk_model"]
+        self.assertEqual(fmt("ATA     ", "Samsung SSD 860 "), "Samsung SSD 860")
+        self.assertEqual(fmt("Micron  ", "CT2000X6SSD9"), "Micron CT2000X6SSD9")
+        self.assertEqual(fmt("Generic-", "USB3.0 CRW  -0"), "USB3.0 CRW -0")
+        self.assertEqual(fmt("Samsung", "Samsung SSD 990 EVO 2TB"), "Samsung SSD 990 EVO 2TB")
+        self.assertEqual(fmt("", "KIOXIA-EXCERIA G3 SSD"), "KIOXIA-EXCERIA G3 SSD")
+
 
 if __name__ == "__main__":
     unittest.main()

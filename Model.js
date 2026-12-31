@@ -30,6 +30,7 @@ var SETTINGS = {
   cpuStyle: "graph", gpuStyle: "graph", memoryStyle: "ring", disksStyle: "graph", networkStyle: "", sensorsStyle: "", batteryStyle: "",
   graphWidth: 36,
   barLabels: "text",
+  hardwareLabels: false,
   pressureLabels: true,
   disksSource: "all",
   barDisks: "",
@@ -248,7 +249,8 @@ function sensorTemps(snapshot) {
   return out
 }
 
-// Every fan: hwmon's in rpm, plus NVIDIA cards' in percent of full speed.
+// Every fan: hwmon's in rpm, plus NVIDIA cards' per-fan rpm/percent from NVML
+// (falling back to nvidia-smi's single percent when NVML is unavailable).
 function sensorFans(snapshot) {
   var s = snapshot || {}
   var sensors = s.sensors || {}
@@ -256,8 +258,27 @@ function sensorFans(snapshot) {
   var gpus = gpuList(s)
   for (var i = 0; i < gpus.length; i++) {
     var gpu = gpus[i]
-    if (!finiteValue(gpu.fan)) continue
-    out.push({ chip: "GPU", id: "gpufan:" + gpuId(gpu), label: gpuTitle(gpu) + " fan", percent: Number(gpu.fan) })
+    var title = gpuTitle(gpu)
+    var id = gpuId(gpu)
+    if (Array.isArray(gpu.fans) && gpu.fans.length > 0) {
+      for (var f = 0; f < gpu.fans.length; f++) {
+        var entry = gpu.fans[f] || {}
+        var hasRpm = finiteValue(entry.rpm)
+        var hasPct = finiteValue(entry.percent)
+        if (!hasRpm && !hasPct) continue
+        var idx = entry.index !== undefined && entry.index !== null ? Number(entry.index) : f
+        var fanObj = {
+          chip: "GPU",
+          id: gpu.fans.length > 1 ? "gpufan:" + id + ":" + idx : "gpufan:" + id,
+          label: gpu.fans.length > 1 ? title + " fan " + (idx + 1) : title + " fan"
+        }
+        if (hasRpm) fanObj.rpm = Number(entry.rpm)
+        if (hasPct) fanObj.percent = Number(entry.percent)
+        out.push(fanObj)
+      }
+    } else if (finiteValue(gpu.fan)) {
+      out.push({ chip: "GPU", id: "gpufan:" + id, label: title + " fan", percent: Number(gpu.fan) })
+    }
   }
   return out
 }
@@ -266,13 +287,16 @@ function fanSpinning(fan) {
   return fan && (num(fan.rpm) > 0 || num(fan.percent) > 0)
 }
 
-// "1200 rpm", "30 %" or "Off", as {value, unit}.
+// "1200 rpm", "30 %" or "Off", as {value, unit}. Prefers rpm when both exist.
 function fanParts(fan) {
+  if (fan && finiteValue(fan.rpm)) {
+    var rpm = num(fan.rpm)
+    return rpm > 0 ? { value: String(Math.round(rpm)), unit: "rpm" } : { value: "Off", unit: "" }
+  }
   if (fan && finiteValue(fan.percent)) {
     return num(fan.percent) > 0 ? { value: String(Math.round(fan.percent)), unit: "%" } : { value: "Off", unit: "" }
   }
-  var rpm = num(fan ? fan.rpm : 0)
-  return rpm > 0 ? { value: String(Math.round(rpm)), unit: "rpm" } : { value: "Off", unit: "" }
+  return { value: "Off", unit: "" }
 }
 
 // How fast a fan spins, from 0 to 1: rpm against 2400, percent as given.
@@ -282,7 +306,8 @@ function fanFraction(fan) {
 }
 
 // Friendly row label for a hwmon temperature entry.
-function sensorLabel(temp) {
+function sensorLabel(temp, useModels) {
+  if (useModels && temp.modelTitle) return String(temp.modelTitle)
   if (temp.title) return String(temp.title)
   var chip = String(temp.chip || "")
   var label = String(temp.label || "")
@@ -293,7 +318,7 @@ function sensorLabel(temp) {
 }
 
 // Everything the bar's sensor readout can show, as {value, label, kind}.
-function sensorOptions(snapshot) {
+function sensorOptions(snapshot, useModels) {
   var s = snapshot || {}
   var cpu = s.cpu || {}
   var gpu = primarySensorGpu(s)
@@ -312,14 +337,14 @@ function sensorOptions(snapshot) {
     }
   }
   var temps = Array.isArray(sensors.temps) ? sensors.temps : []
-  for (var i = 0; i < temps.length; i++) out.push({ value: String(temps[i].id), label: sensorLabel(temps[i]), kind: "temp" })
+  for (var i = 0; i < temps.length; i++) out.push({ value: String(temps[i].id), label: sensorLabel(temps[i], useModels), kind: "temp" })
   var fans = sensorFans(s)
   for (var j = 0; j < fans.length; j++) out.push({ value: String(fans[j].id), label: String(fans[j].label || "Fan"), kind: "fan" })
   return out
 }
 
 // One reading for the bar: {icon, label, text, unit, kind} or null.
-function sensorReading(snapshot, id, unit) {
+function sensorReading(snapshot, id, unit, useModels) {
   var s = snapshot || {}
   var cpu = s.cpu || {}
   var gpu = primarySensorGpu(s)
@@ -347,15 +372,22 @@ function sensorReading(snapshot, id, unit) {
   for (var i = 0; i < temps.length; i++) {
     if (String(temps[i].id) === id) {
       var t = tempParts(temps[i].value, unit)
-      return { icon: "󰔏", short: "TMP", label: sensorLabel(temps[i]), text: t.value, unit: t.unit, kind: "temp", celsius: temps[i].value }
+      return { icon: "󰔏", short: "TMP", label: sensorLabel(temps[i], useModels), text: t.value, unit: t.unit, kind: "temp", celsius: temps[i].value }
     }
   }
   var fans = sensorFans(s)
+  var fallbackFan = null
   for (var j = 0; j < fans.length; j++) {
-    if (String(fans[j].id) === id) {
+    var fid = String(fans[j].id)
+    if (fid === id) {
       var f = fanParts(fans[j])
       return { icon: "󰈐", short: "FAN", label: String(fans[j].label || "Fan"), text: f.value, unit: f.unit, kind: "fan", rpm: num(fans[j].rpm) }
     }
+    if (fallbackFan === null && id.indexOf("gpufan:") === 0 && fid === id + ":0") fallbackFan = fans[j]
+  }
+  if (fallbackFan !== null) {
+    var ff = fanParts(fallbackFan)
+    return { icon: "󰈐", short: "FAN", label: String(fallbackFan.label || "Fan"), text: ff.value, unit: ff.unit, kind: "fan", rpm: num(fallbackFan.rpm) }
   }
   return null
 }
@@ -412,7 +444,7 @@ function pressureColor(percent, calm, warn, danger) {
 
 // The label reports stalls where Linux measures them. Elsewhere show the
 // specific capacity or delay being measured, never inferred stall time.
-function labelSignal(module, snapshot, gpu, disk) {
+function labelSignal(module, snapshot, gpu, disk, useModels) {
   function signal(value, warn, danger, text) {
     return { level: value >= danger ? 2 : value >= warn ? 1 : 0, text: text }
   }
@@ -454,7 +486,8 @@ function labelSignal(module, snapshot, gpu, disk) {
       var threshold = 20
       for (var j = 0; j < volumes.length; j++)
         if (volumes[j].disk === name && volumes[j].rotational) threshold = 100
-      var next = signal(load.latency, threshold, threshold * 4, name + " · " + latencyText(load.latency) + " per request")
+      var driveLabel = useModels ? diskName(snapshot, name) : name
+      var next = signal(load.latency, threshold, threshold * 4, driveLabel + " · " + latencyText(load.latency) + " per request")
       if (!worst || next.level > worst.level || (next.level === worst.level && load.latency > worst.latency)) {
         next.latency = load.latency
         worst = next
@@ -504,18 +537,58 @@ function withStableSettings(settings, snapshot) {
   return out
 }
 
-function diskOptions(snapshot) {
+function diskModel(snapshot, disk) {
+  var name = String(disk || "")
+  if (!name || name === "all") return ""
+  var disks = (snapshot || {}).disks || {}
+  var perDisk = disks.perDisk || {}
+  if (perDisk[name] && perDisk[name].model) return String(perDisk[name].model).trim()
+  var volumes = Array.isArray(disks.volumes) ? disks.volumes : []
+  for (var i = 0; i < volumes.length; i++) {
+    if (volumes[i].disk === name && volumes[i].model) return String(volumes[i].model).trim()
+  }
+  return ""
+}
+
+// Human-readable drive name from brand and model, stable across reboots.
+// Falls back to the kernel name only when the drive reports no model.
+function diskName(snapshot, disk) {
+  var name = String(disk || "")
+  if (!name || name === "all") return "All disks"
+  var model = diskModel(snapshot, name)
+  if (!model) return name
+  var perDisk = (((snapshot || {}).disks || {}).perDisk) || {}
+  var same = []
+  for (var k in perDisk) if (diskModel(snapshot, k) === model) same.push(k)
+  if (same.length > 1) {
+    same.sort(function(a, b) { return diskId(snapshot, a).localeCompare(diskId(snapshot, b)) || a.localeCompare(b) })
+    var idx = same.indexOf(name)
+    if (idx !== -1) return model + " " + (idx + 1)
+  }
+  return model
+}
+
+function diskOptions(snapshot, useModels) {
   var s = snapshot || {}
   var disks = s.disks || {}
   var perDisk = disks.perDisk || {}
-  var volumes = Array.isArray(disks.volumes) ? disks.volumes : []
-  var models = {}
-  for (var i = 0; i < volumes.length; i++) if (volumes[i].disk && volumes[i].model) models[volumes[i].disk] = volumes[i].model
+  var names = Object.keys(perDisk)
+  if (useModels) {
+    var entries = []
+    for (var i = 0; i < names.length; i++) {
+      entries.push({ value: diskId(snapshot, names[i]), label: diskName(snapshot, names[i]) })
+    }
+    entries.sort(function(a, b) {
+      return a.label.localeCompare(b.label) || a.value.localeCompare(b.value)
+    })
+    return [{ value: "all", label: "All disks" }].concat(entries)
+  }
+  names.sort()
   var out = [{ value: "all", label: "All disks" }]
-  var names = Object.keys(perDisk).sort()
   for (var j = 0; j < names.length; j++) {
-    var model = models[names[j]] ? " · " + String(models[names[j]]).slice(0, 22) : ""
-    out.push({ value: diskId(snapshot, names[j]), label: names[j] + model })
+    var model = diskModel(snapshot, names[j])
+    var suffix = model ? " · " + model.slice(0, 22) : ""
+    out.push({ value: diskId(snapshot, names[j]), label: names[j] + suffix })
   }
   return out
 }
@@ -610,11 +683,60 @@ function barDisksText(list, suppressFallback) {
   return (suppressFallback ? "none," : "") + list.map(function(entry) { return entry.disk + ":" + entry.show }).join(",")
 }
 
-// Bar tag for a disk readout when several share the bar: nvme0n1 -> NV0,
-// sda -> SDA, mmcblk0 -> MC0.
-function diskShort(disk) {
+var DISK_GENERIC_WORDS = [
+  "SSD", "HDD", "NVME", "SATA", "PCIE", "M2", "DRIVE", "DISK", "STORAGE", "USB",
+  "FLASH", "PLUS", "PRO", "EVO", "QVO", "MAX", "ULTRA", "BLACK", "BLUE", "RED",
+  "GREEN", "GOLD", "PLATINUM", "EXTREME", "PORTABLE", "EXTERNAL", "INTERNAL",
+  "SERIES", "EDITION", "CARD", "READER"
+]
+var DISK_BRAND_WORDS = [
+  "SAMSUNG", "KIOXIA", "TOSHIBA", "MICRON", "CRUCIAL", "SEAGATE", "WD", "WDC",
+  "WESTERN", "DIGITAL", "SANDISK", "KINGSTON", "SABRENT", "CORSAIR", "INTEL",
+  "APPLE", "SK", "HYNIX", "ADATA", "LEXAR", "TEAM", "PNY", "TRANSCEND",
+  "PATRIOT", "PHISON", "SOLIDIGM", "HITACHI", "HGST", "FUJITSU", "MAXTOR",
+  "GENERIC", "NOVATION"
+]
+
+// Short 2-3 character tag derived from a drive's model string, so bar labels
+// follow the drive instead of probe-order kernel names like NV0.
+function modelShortTag(model) {
+  var text = String(model || "").trim()
+  if (!text) return ""
+  // Crucial part numbers embed the series after capacity: CT2000MX500SSD1 -> MX5, CT2000X6SSD9 -> X6.
+  var crucial = text.match(/\bCT\d+(MX\d+|BX\d+|P\d+|T\d+|X\d+)/i)
+  if (crucial) return crucial[1].toUpperCase().slice(0, 3)
+  var raw = text.split(/[\s\/_-]+/)
+  var tokens = []
+  var brand = ""
+  for (var i = 0; i < raw.length; i++) {
+    var clean = raw[i].replace(/[^A-Za-z0-9]/g, "").toUpperCase()
+    if (!clean) continue
+    if (/^\d+(?:\.\d+)?(?:TB|GB|MB|PB|G|T)$/.test(clean)) continue
+    if (DISK_GENERIC_WORDS.indexOf(clean) !== -1) continue
+    if (DISK_BRAND_WORDS.indexOf(clean) !== -1) {
+      if (!brand) brand = clean
+      continue
+    }
+    tokens.push(clean)
+  }
+  for (var j = 0; j < tokens.length; j++) {
+    if (/\d/.test(tokens[j])) return tokens[j].slice(0, 3)
+  }
+  if (tokens.length > 0) return tokens[0].slice(0, 3)
+  if (brand) return brand.slice(0, 3)
+  return text.replace(/[^A-Za-z0-9]/g, "").slice(0, 3).toUpperCase()
+}
+
+// Bar tag for a disk readout when several share the bar: derived from the
+// drive's model (970, 990, G3, MX5, ST4) when useModels is enabled, otherwise
+// the kernel name (NV0, SDA, MC0).
+function diskShort(disk, snapshot, useModels) {
   var name = String(disk || "")
   if (!name || name === "all") return "DSK"
+  if (useModels) {
+    var tag = modelShortTag(diskModel(snapshot, name))
+    if (tag) return tag
+  }
   var m = name.match(/^nvme(\d+)n\d+$/)
   if (m) return "NV" + m[1]
   m = name.match(/^mmcblk(\d+)$/)

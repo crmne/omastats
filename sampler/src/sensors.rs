@@ -1,3 +1,4 @@
+use crate::disks::format_disk_model;
 use crate::pm;
 use crate::util::{
     bounded_text, hwmon_dirs, list_dir, read_i64, read_text, round1, EXTERNAL_TEXT_LIMIT,
@@ -28,6 +29,7 @@ struct Fan {
 struct Chip {
     name: String,
     device: String,
+    model: String,
     temps: Vec<Temp>,
     fans: Vec<Fan>,
 }
@@ -197,6 +199,7 @@ fn applesmc_chip_in(smc: &Path) -> Option<Chip> {
     Some(Chip {
         name: "applesmc".to_string(),
         device: String::new(),
+        model: String::new(),
         temps: Vec::new(),
         fans,
     })
@@ -303,9 +306,17 @@ impl SensorSampler {
             if temps.is_empty() && fans.is_empty() {
                 continue;
             }
+            let model = if name == "nvme" || name == "drivetemp" {
+                let vendor = read_text(format!("{path}/device/vendor")).unwrap_or_default();
+                let raw = read_text(format!("{path}/device/model")).unwrap_or_default();
+                format_disk_model(&vendor, &raw)
+            } else {
+                String::new()
+            };
             chips.push(Chip {
                 device: chip_device(&path),
                 name,
+                model,
                 temps,
                 fans,
             });
@@ -341,10 +352,20 @@ impl SensorSampler {
         // Chips sharing a name are numbered in device order, not probe order,
         // so "NVMe 1" stays the same drive from boot to boot.
         let mut devices: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut model_devices: HashMap<&str, Vec<&str>> = HashMap::new();
         for chip in &self.chips {
             devices.entry(&chip.name).or_default().push(&chip.device);
+            if !chip.model.is_empty() {
+                model_devices
+                    .entry(&chip.model)
+                    .or_default()
+                    .push(&chip.device);
+            }
         }
         for list in devices.values_mut() {
+            list.sort();
+        }
+        for list in model_devices.values_mut() {
             list.sort();
         }
         let mut temps: Vec<Value> = Vec::new();
@@ -357,6 +378,21 @@ impl SensorSampler {
                 let n = siblings.iter().position(|d| *d == chip.device).unwrap_or(0) + 1;
                 chip_label = format!("{chip_label} {n}");
             }
+            let drive_label = if chip.model.is_empty() {
+                String::new()
+            } else {
+                let same_model = &model_devices[chip.model.as_str()];
+                if same_model.len() > 1 {
+                    let n = same_model
+                        .iter()
+                        .position(|d| *d == chip.device)
+                        .unwrap_or(0)
+                        + 1;
+                    format!("{} {n}", chip.model)
+                } else {
+                    chip.model.clone()
+                }
+            };
             for temp in &chip.temps {
                 let raw = match pm::read_hwmon_i64(&temp.path) {
                     Some(v) if v > 0 && v < 200_000 => v,
@@ -369,13 +405,24 @@ impl SensorSampler {
                 } else {
                     format!("{chip_label} {}", &temp.key[4..])
                 };
-                temps.push(json!({
+                let mut entry = json!({
                     "chip": chip_label,
                     "id": sensor_id(chip, &temp.key, shared),
                     "label": label,
                     "value": round1(raw as f64 / 1000.0),
                     "max": if temp.max > 0 && temp.max < 200_000 { (temp.max as f64 / 1000.0).round() as i64 } else { 0 },
-                }));
+                });
+                if !drive_label.is_empty() {
+                    let title = if !temp.label.is_empty() {
+                        format!("{drive_label} {}", temp.label)
+                    } else if chip.temps.len() == 1 {
+                        drive_label.clone()
+                    } else {
+                        format!("{drive_label} {}", &temp.key[4..])
+                    };
+                    entry["modelTitle"] = Value::String(title);
+                }
+                temps.push(entry);
             }
             for fan in &chip.fans {
                 let raw = match pm::read_hwmon_i64(&fan.path) {
@@ -408,6 +455,7 @@ mod tests {
         Chip {
             name: name.into(),
             device: device.into(),
+            model: String::new(),
             temps: Vec::new(),
             fans: Vec::new(),
         }

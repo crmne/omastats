@@ -925,6 +925,84 @@ def order_cards(cards: list[GpuCard]) -> list[GpuCard]:
     return sorted(cards, key=lambda card: (not card.boot_vga, card.slot))
 
 
+class _Nvml:
+    """Optional NVML wrapper via ctypes for per-fan RPM and percent readings."""
+
+    def __init__(self, lib) -> None:
+        import ctypes
+
+        self._ctypes = ctypes
+        self._lib = lib
+        self._handle_by_pci = lib.nvmlDeviceGetHandleByPciBusId_v2
+        self._handle_by_pci.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
+        self._handle_by_pci.restype = ctypes.c_int
+        self._num_fans = getattr(lib, "nvmlDeviceGetNumFans", None)
+        if self._num_fans is not None:
+            self._num_fans.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)]
+            self._num_fans.restype = ctypes.c_int
+        self._fan_speed_v2 = getattr(lib, "nvmlDeviceGetFanSpeed_v2", None)
+        if self._fan_speed_v2 is not None:
+            self._fan_speed_v2.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_uint)]
+            self._fan_speed_v2.restype = ctypes.c_int
+        self._fan_speed_rpm = getattr(lib, "nvmlDeviceGetFanSpeedRPM", None)
+
+        class _FanSpeedInfo(ctypes.Structure):
+            _fields_ = [("version", ctypes.c_uint), ("fan", ctypes.c_uint), ("speed", ctypes.c_uint)]
+
+        self._info_cls = _FanSpeedInfo
+        if self._fan_speed_rpm is not None:
+            self._fan_speed_rpm.argtypes = [ctypes.c_void_p, ctypes.POINTER(_FanSpeedInfo)]
+            self._fan_speed_rpm.restype = ctypes.c_int
+
+    @classmethod
+    def open(cls) -> "_Nvml | None":
+        import ctypes
+
+        try:
+            lib = ctypes.CDLL("libnvidia-ml.so.1")
+            if lib.nvmlInit_v2() != 0:
+                return None
+            return cls(lib)
+        except (OSError, AttributeError):
+            return None
+
+    def fans_for_slot(self, slot: str) -> list[dict]:
+        ctypes = self._ctypes
+        handle = ctypes.c_void_p()
+        if self._handle_by_pci(slot.encode("ascii", "ignore"), ctypes.byref(handle)) != 0 or not handle.value:
+            return []
+        count = 1
+        if self._num_fans is not None:
+            n = ctypes.c_uint(0)
+            if self._num_fans(handle, ctypes.byref(n)) == 0:
+                count = min(n.value, 16)
+        fans: list[dict] = []
+        for index in range(count):
+            percent: int | None = None
+            if self._fan_speed_v2 is not None:
+                pct = ctypes.c_uint(0)
+                if self._fan_speed_v2(handle, index, ctypes.byref(pct)) == 0:
+                    percent = int(pct.value)
+            rpm: int | None = None
+            if self._fan_speed_rpm is not None:
+                info = self._info_cls(
+                    version=(1 << 24) | ctypes.sizeof(self._info_cls),
+                    fan=index,
+                    speed=0,
+                )
+                if self._fan_speed_rpm(handle, ctypes.byref(info)) == 0:
+                    rpm = int(info.speed)
+            if rpm is not None or percent is not None:
+                fans.append({"index": index, "rpm": rpm, "percent": percent})
+        return fans
+
+    def close(self) -> None:
+        try:
+            self._lib.nvmlShutdown()
+        except Exception:
+            pass
+
+
 class GpuSampler:
     """Every GPU in the machine: NVIDIA via nvidia-smi keyed by PCI address,
     streamed when no card can suspend and asked once per idle period when one
@@ -939,6 +1017,9 @@ class GpuSampler:
     def __init__(self) -> None:
         self.cards: list[GpuCard] = []
         self.latest: dict[str, dict] = {}
+        self.nvml_fans: dict[str, list[dict]] = {}
+        self.nvml: _Nvml | None = None
+        self.nvml_unavailable = False
         self.lock = threading.Lock()
         self.proc: subprocess.Popen | None = None
         # nvidia-smi's card index to PCI address, looked up on first use.
@@ -1007,6 +1088,10 @@ class GpuSampler:
         if access == "stream":
             if self.proc is None or self.proc.poll() is not None:
                 self._start_nvidia()
+            if self.nvml is None and not self.nvml_unavailable:
+                self.nvml = _Nvml.open()
+                if self.nvml is None:
+                    self.nvml_unavailable = True
         else:
             self.stop()
         return access
@@ -1018,12 +1103,25 @@ class GpuSampler:
             if self.querying:
                 return
             self.querying = True
+        slots = [c.slot for c in self.cards if c.kind == "nvidia"]
 
         def query() -> None:
             try:
                 out = run(["nvidia-smi", f"--query-gpu={self.QUERY}", "--format=csv,noheader,nounits"])
                 for line in out.splitlines():
                     self._store_nvidia(line)
+                nvml = _Nvml.open()
+                if nvml is not None:
+                    try:
+                        next_fans = {}
+                        for slot in slots:
+                            fans = nvml.fans_for_slot(slot)
+                            if fans:
+                                next_fans[slot] = fans
+                        with self.lock:
+                            self.nvml_fans = next_fans
+                    finally:
+                        nvml.close()
             finally:
                 with self.lock:
                     self.querying = False
@@ -1102,17 +1200,22 @@ class GpuSampler:
     def _hwmon_value(hwmon: str | None, prefix: str, labels: tuple[str, ...]) -> float | None:
         if not hwmon:
             return None
-        chosen = None
-        for entry in list_dir(hwmon):
-            if entry.startswith(prefix) and entry.endswith("_input"):
-                label = read_text(f"{hwmon}/{entry[:-6]}_label").lower()
-                if label in labels or chosen is None:
-                    chosen = entry
-                    if label in labels:
-                        break
-        if not chosen:
-            return None
-        return parse_float(RUNTIME_PM.read_hwmon(f"{hwmon}/{chosen}"))
+        entries = list_dir(hwmon)
+        suffixes = ("_input", "_average") if prefix == "power" else ("_input",)
+        for suffix in suffixes:
+            chosen = None
+            for entry in entries:
+                if entry.startswith(prefix) and entry.endswith(suffix):
+                    label = read_text(f"{hwmon}/{entry[:-len(suffix)]}_label").lower()
+                    if label in labels or chosen is None:
+                        chosen = entry
+                        if label in labels:
+                            break
+            if chosen:
+                value = parse_float(RUNTIME_PM.read_hwmon(f"{hwmon}/{chosen}"))
+                if value is not None:
+                    return value
+        return None
 
     @staticmethod
     def _hwmon_labelled(hwmon: str | None, prefix: str, label: str) -> float | None:
@@ -1151,6 +1254,7 @@ class GpuSampler:
         if entry.kind == "nvidia":
             with self.lock:
                 reading = self.latest.get(entry.slot)
+                cached_fans = getattr(self, "nvml_fans", {}).get(entry.slot)
             if entry.slot in self.asleep:
                 # Asleep cards report nothing; the last reading is stale.
                 return {"id": entry.slot, "name": (reading or {}).get("name") or entry.name or "NVIDIA",
@@ -1158,6 +1262,12 @@ class GpuSampler:
             snapshot = dict(reading) if reading else {
                 "name": entry.name or "NVIDIA", "vendor": "nvidia", "util": None
             }
+            nvml = getattr(self, "nvml", None)
+            fans = nvml.fans_for_slot(entry.slot) if nvml is not None else cached_fans
+            if fans:
+                if snapshot.get("fan") is None and fans[0].get("percent") is not None:
+                    snapshot["fan"] = float(fans[0]["percent"])
+                snapshot["fans"] = fans
             snapshot["id"] = entry.slot
             return snapshot
         # AMD reports utilisation and VRAM through sysfs; Intel's `xe` and
@@ -1282,6 +1392,9 @@ class GpuSampler:
         return readings[0] if readings else None
 
     def stop(self) -> None:
+        if self.nvml is not None:
+            self.nvml.close()
+            self.nvml = None
         if self.proc and self.proc.poll() is None:
             kill_process_group(self.proc)
             self.proc.wait()
@@ -1625,10 +1738,33 @@ def disk_load(prev: tuple, now: tuple, elapsed: float) -> dict:
     }
 
 
+def format_disk_model(vendor: str, model: str) -> str:
+    """Combine a block device's sysfs vendor and model into one readable label,
+    ignoring generic bus placeholders such as 'ATA' or 'Generic-'."""
+    vendor = " ".join(vendor.split())
+    model = " ".join(model.split())
+    v_clean = vendor.rstrip("-").lower()
+    useful_vendor = bool(v_clean) and v_clean not in ("ata", "nvme", "scsi", "generic", "virtio", "usb")
+    if not model:
+        combined = vendor if useful_vendor else ""
+    elif useful_vendor and not model.lower().startswith(vendor.lower()):
+        combined = f"{vendor} {model}"
+    else:
+        combined = model
+    return bounded_text(combined)
+
+
+def read_disk_model(disk: str) -> str:
+    vendor = read_text(f"/sys/block/{disk}/device/vendor")
+    model = read_text(f"/sys/block/{disk}/device/model") or read_text(f"/sys/block/{disk}/device/name")
+    return format_disk_model(vendor, model)
+
+
 class DiskSampler:
     def __init__(self) -> None:
         self.prev: dict[str, tuple[int, int, int, int, int, int]] = {}
         self.ids: dict[str, str] = {}
+        self.models: dict[str, str] = {}
         # Mount id -> the key of the drive it lives on.
         self.mount_keys: dict[int, str] = {}
         self.volumes_cache: list[dict] = []
@@ -1759,12 +1895,8 @@ class DiskSampler:
                 size = used + avail
             if disk not in disk_info:
                 if disk:
-                    model = bounded_text(
-                        read_text(f"/sys/block/{disk}/device/model")
-                        or read_text(f"/sys/block/{disk}/device/name")
-                    )
                     disk_info[disk] = (
-                        re.sub(r"\s+", " ", model).strip(),
+                        read_disk_model(disk),
                         read_int(f"/sys/block/{disk}/queue/rotational", 0) == 1,
                         read_int(f"/sys/block/{disk}/removable", 0) == 1,
                         is_external(disk),
@@ -1811,6 +1943,7 @@ class DiskSampler:
         # Disks come and go with hotplug; look their identities up again then.
         if current.keys() != self.prev.keys():
             self.ids = scan_disk_ids()
+            self.models = {name: read_disk_model(name) for name in current}
         per_disk: dict[str, dict] = {}
         total_read = 0.0
         total_write = 0.0
@@ -1823,6 +1956,7 @@ class DiskSampler:
             load = disk_load(prev, counters, elapsed) if prev else {"latency": None, "queue": None, "busy": None}
             per_disk[name] = {
                 "id": self.ids.get(name, name),
+                "model": self.models.get(name, ""),
                 "read": read_rate,
                 "write": write_rate,
                 "temp": round(temp / 1000, 1) if temp else None,
@@ -2152,7 +2286,13 @@ class SensorSampler:
             if not temps and not fans:
                 continue
             remaining -= len(temps) + len(fans)
-            chips.append({"name": name, "path": path, "device": chip_device(path),
+            model = ""
+            if name in ("nvme", "drivetemp"):
+                model = format_disk_model(
+                    read_text(f"{path}/device/vendor"),
+                    read_text(f"{path}/device/model"),
+                )
+            chips.append({"name": name, "path": path, "device": chip_device(path), "model": model,
                           "temps": temps, "fans": fans,
                           "labelled": any(t["label"] for t in temps) or any(f["label"] for f in fans)})
         smc = applesmc_chip()
@@ -2222,9 +2362,14 @@ class SensorSampler:
         # Chips sharing a name are numbered in device order, not probe order,
         # so "NVMe 1" stays the same drive from boot to boot.
         devices: dict[str, list[str]] = {}
+        model_devices: dict[str, list[str]] = {}
         for chip in self.chips:
             devices.setdefault(chip["name"], []).append(chip["device"])
+            if chip.get("model"):
+                model_devices.setdefault(chip["model"], []).append(chip["device"])
         for siblings in devices.values():
+            siblings.sort()
+        for siblings in model_devices.values():
             siblings.sort()
         for chip in self.chips:
             chip_label = self._pretty_chip(chip["name"])
@@ -2232,18 +2377,32 @@ class SensorSampler:
             shared = len(siblings) > 1
             if shared:
                 chip_label = f"{chip_label} {siblings.index(chip['device']) + 1}"
+            model = chip.get("model", "")
+            drive_label = ""
+            if model:
+                same_model = model_devices[model]
+                if len(same_model) > 1:
+                    drive_label = f"{model} {same_model.index(chip['device']) + 1}"
+                else:
+                    drive_label = model
             for temp in chip["temps"]:
                 raw = parse_int(RUNTIME_PM.read_hwmon(temp["path"]))
                 if raw is None or raw <= 0 or raw >= 200_000:
                     continue
                 label = temp["label"] or (chip_label if len(chip["temps"]) == 1 else f"{chip_label} {temp['key'][4:]}")
-                temps.append({
+                entry = {
                     "chip": chip_label,
                     "id": sensor_id(chip, temp["key"], shared),
                     "label": label,
                     "value": round(raw / 1000, 1),
                     "max": round(temp["max"] / 1000) if 0 < temp["max"] < 200_000 else 0,
-                })
+                }
+                if drive_label:
+                    entry["modelTitle"] = (
+                        f"{drive_label} {temp['label']}" if temp["label"]
+                        else (drive_label if len(chip["temps"]) == 1 else f"{drive_label} {temp['key'][4:]}")
+                    )
+                temps.append(entry)
             for fan in chip["fans"]:
                 raw = parse_int(RUNTIME_PM.read_hwmon(fan["path"]))
                 if raw is None:

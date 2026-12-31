@@ -57,13 +57,15 @@ Panel {
         continue
       }
       if (id === "disks") {
+        var snap = service ? service.snapshot : null
+        var useModels = Model.flag(settings, "hardwareLabels")
         for (var d = 0; d < diskReadouts.length; d++) {
           out.push({
             id: "disks",
             gpuId: "",
             disk: diskReadouts[d].disk,
             diskShow: diskReadouts[d].show,
-            label: diskReadouts.length > 1 ? Model.diskShort(diskReadouts[d].disk) : ""
+            label: diskReadouts.length > 1 ? Model.diskShort(diskReadouts[d].disk, snap, useModels) : ""
           })
         }
         continue
@@ -271,6 +273,32 @@ Panel {
     for (var key in defaults) persist(key, defaults[key])
   }
 
+  // Bounding box of all bar readouts belonging to currentTab (e.g. GPU + VRAM,
+  // or DSK + individual drive readouts), so Omarchy's open-panel indicator
+  // covers the whole active module group instead of only the first readout.
+  property int revealProgress: 0
+  readonly property var activeReadoutBounds: {
+    var _ = revealProgress
+    if (iconOnly) return null
+    var count = readoutRepeater.count
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+    var matches = 0
+    for (var i = 0; i < count; i++) {
+      var item = readoutRepeater.itemAt(i)
+      if (!item || Model.tabFor(item.module) !== currentTab) continue
+      matches += 1
+      if (item.x < minX) minX = item.x
+      if (item.y < minY) minY = item.y
+      if (item.x + item.width > maxX) maxX = item.x + item.width
+      if (item.y + item.height > maxY) maxY = item.y + item.height
+    }
+    if (matches === 0) return null
+    return { x: minX, y: minY, width: maxX - minX, height: maxY - minY, count: matches }
+  }
+  readonly property Item openPanelIndicatorItem: iconOnly ? iconButton : (activeReadoutBounds ? indicatorBox : null)
+  readonly property real openPanelIndicatorWidth: Style.space(16)
+  readonly property real openPanelIndicatorHeight: Style.space(16)
+
   implicitWidth: (iconOnly ? iconButton.implicitWidth : readouts.implicitWidth) + Style.space(2)
   implicitHeight: vertical ? (iconOnly ? iconButton.implicitHeight : readouts.implicitHeight) : barSize
 
@@ -281,6 +309,7 @@ Panel {
   }
 
   onOpenedChanged: {
+    if (opened) Qt.callLater(function() { revealProgress += 1 })
     if (!service) return
     if (opened) {
       service.acquireDetail()
@@ -294,7 +323,10 @@ Panel {
     syncFull()
   }
 
-  onCurrentTabChanged: if (opened && service) service.setFocus(currentTab)
+  onCurrentTabChanged: {
+    Qt.callLater(function() { revealProgress += 1 })
+    if (opened && service) service.setFocus(currentTab)
+  }
 
   onPanelTabsChanged: if (panelTabs.indexOf(currentTab) === -1) currentTab = panelTabs[0]
   onSettingsChanged: {
@@ -326,8 +358,11 @@ Panel {
     rows: root.vertical ? root.barModules.length : 1
     columnSpacing: 0
     rowSpacing: 0
+    onWidthChanged: root.revealProgress += 1
+    onHeightChanged: root.revealProgress += 1
 
     Repeater {
+      id: readoutRepeater
       model: root.barModules
 
       delegate: UI.BarReadout {
@@ -349,6 +384,20 @@ Panel {
         onActivated: function(id, button) { root.onBarButton(id, button) }
       }
     }
+  }
+
+  // Non-visual geometry proxy for Bar.qml's openPanelIndicator (which draws
+  // 55% of openPanelIndicatorItem): 1.55x covers ~85% of a single readout and
+  // 1.72x covers ~95% of a multi-readout group (e.g. Disks or GPU + VRAM).
+  Item {
+    id: indicatorBox
+    visible: false
+    readonly property var b: root.activeReadoutBounds
+    readonly property real scale: b && b.count > 1 ? 1.72 : 1.55
+    width: b ? Math.round(b.width * (root.vertical ? 1 : scale)) : 0
+    height: b ? Math.round(b.height * (root.vertical ? scale : 1)) : 0
+    x: b ? readouts.x + b.x + (b.width - width) / 2 : 0
+    y: b ? readouts.y + b.y + (b.height - height) / 2 : 0
   }
 
   WidgetButton {

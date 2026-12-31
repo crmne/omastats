@@ -12,6 +12,173 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Per-fan reading from NVML (RPM and/or duty-cycle percent).
+#[derive(Clone, Debug, PartialEq)]
+struct NvmlFan {
+    index: u32,
+    rpm: Option<u32>,
+    percent: Option<u32>,
+}
+
+impl NvmlFan {
+    fn to_json(&self) -> Value {
+        json!({
+            "index": self.index,
+            "rpm": self.rpm,
+            "percent": self.percent,
+        })
+    }
+}
+
+#[cfg(not(target_env = "musl"))]
+mod nvml_ffi {
+    use super::NvmlFan;
+    use std::ffi::CString;
+    use std::os::raw::{c_char, c_int, c_uint, c_void};
+
+    #[repr(C)]
+    struct FanSpeedInfo {
+        version: c_uint,
+        fan: c_uint,
+        speed: c_uint,
+    }
+
+    type InitFn = unsafe extern "C" fn() -> c_int;
+    type ShutdownFn = unsafe extern "C" fn() -> c_int;
+    type HandleByPciFn = unsafe extern "C" fn(*const c_char, *mut *mut c_void) -> c_int;
+    type NumFansFn = unsafe extern "C" fn(*mut c_void, *mut c_uint) -> c_int;
+    type FanSpeedV2Fn = unsafe extern "C" fn(*mut c_void, c_uint, *mut c_uint) -> c_int;
+    type FanSpeedRpmFn = unsafe extern "C" fn(*mut c_void, *mut FanSpeedInfo) -> c_int;
+
+    pub(super) struct Nvml {
+        lib: *mut c_void,
+        shutdown: ShutdownFn,
+        handle_by_pci: HandleByPciFn,
+        num_fans: Option<NumFansFn>,
+        fan_speed_v2: Option<FanSpeedV2Fn>,
+        fan_speed_rpm: Option<FanSpeedRpmFn>,
+    }
+
+    // SAFETY: NVML is thread-safe and Nvml is only owned by one thread at a time.
+    unsafe impl Send for Nvml {}
+
+    impl Drop for Nvml {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = (self.shutdown)();
+                libc::dlclose(self.lib);
+            }
+        }
+    }
+
+    impl Nvml {
+        pub(super) fn open() -> Option<Self> {
+            let name = CString::new("libnvidia-ml.so.1").ok()?;
+            // SAFETY: dlopen loads the NVIDIA management library if installed.
+            let lib = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
+            if lib.is_null() {
+                return None;
+            }
+            let sym = |symbol: &str| -> Option<*mut c_void> {
+                let c_sym = CString::new(symbol).ok()?;
+                let ptr = unsafe { libc::dlsym(lib, c_sym.as_ptr()) };
+                (!ptr.is_null()).then_some(ptr)
+            };
+            let (Some(init_ptr), Some(shutdown_ptr), Some(pci_ptr)) = (
+                sym("nvmlInit_v2"),
+                sym("nvmlShutdown"),
+                sym("nvmlDeviceGetHandleByPciBusId_v2"),
+            ) else {
+                unsafe { libc::dlclose(lib) };
+                return None;
+            };
+            let init: InitFn = unsafe { std::mem::transmute(init_ptr) };
+            let shutdown: ShutdownFn = unsafe { std::mem::transmute(shutdown_ptr) };
+            let handle_by_pci: HandleByPciFn = unsafe { std::mem::transmute(pci_ptr) };
+            if unsafe { init() } != 0 {
+                unsafe { libc::dlclose(lib) };
+                return None;
+            }
+            let num_fans = sym("nvmlDeviceGetNumFans")
+                .map(|p| unsafe { std::mem::transmute::<*mut c_void, NumFansFn>(p) });
+            let fan_speed_v2 = sym("nvmlDeviceGetFanSpeed_v2")
+                .map(|p| unsafe { std::mem::transmute::<*mut c_void, FanSpeedV2Fn>(p) });
+            let fan_speed_rpm = sym("nvmlDeviceGetFanSpeedRPM")
+                .map(|p| unsafe { std::mem::transmute::<*mut c_void, FanSpeedRpmFn>(p) });
+            Some(Self {
+                lib,
+                shutdown,
+                handle_by_pci,
+                num_fans,
+                fan_speed_v2,
+                fan_speed_rpm,
+            })
+        }
+
+        pub(super) fn fans_for_slot(&self, slot: &str) -> Vec<NvmlFan> {
+            let Ok(c_slot) = CString::new(slot) else {
+                return Vec::new();
+            };
+            let mut handle: *mut c_void = std::ptr::null_mut();
+            if unsafe { (self.handle_by_pci)(c_slot.as_ptr(), &mut handle) } != 0
+                || handle.is_null()
+            {
+                return Vec::new();
+            }
+            let count = self
+                .num_fans
+                .and_then(|f| {
+                    let mut n: c_uint = 0;
+                    (unsafe { f(handle, &mut n) } == 0).then_some(n)
+                })
+                .unwrap_or(1)
+                .min(16);
+            let mut fans = Vec::new();
+            for index in 0..count {
+                let percent = self.fan_speed_v2.and_then(|f| {
+                    let mut pct: c_uint = 0;
+                    (unsafe { f(handle, index, &mut pct) } == 0).then_some(pct)
+                });
+                let rpm = self.fan_speed_rpm.and_then(|f| {
+                    let mut info = FanSpeedInfo {
+                        version: (1 << 24) | (std::mem::size_of::<FanSpeedInfo>() as c_uint),
+                        fan: index,
+                        speed: 0,
+                    };
+                    (unsafe { f(handle, &mut info) } == 0).then_some(info.speed)
+                });
+                if rpm.is_some() || percent.is_some() {
+                    fans.push(NvmlFan {
+                        index,
+                        rpm,
+                        percent,
+                    });
+                }
+            }
+            fans
+        }
+    }
+}
+
+#[cfg(target_env = "musl")]
+mod nvml_ffi {
+    use super::NvmlFan;
+
+    pub(super) struct Nvml;
+
+    impl Nvml {
+        pub(super) fn open() -> Option<Self> {
+            None
+        }
+
+        pub(super) fn fans_for_slot(&self, _slot: &str) -> Vec<NvmlFan> {
+            Vec::new()
+        }
+    }
+}
+
+use nvml_ffi::Nvml;
+
 const NVIDIA_QUERY: &str =
     "pci.bus_id,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,clocks.gr,clocks.max.gr,fan.speed,power.limit";
 
@@ -304,6 +471,12 @@ fn empty_intel_snapshot(card: &GpuCard) -> Value {
 pub struct GpuSampler {
     cards: Vec<GpuCard>,
     latest: Arc<Mutex<HashMap<String, Value>>>,
+    /// Latest per-fan NVML readings, keyed by PCI address.
+    nvml_fans: Arc<Mutex<HashMap<String, Vec<Value>>>>,
+    /// Open NVML handle while streaming always-on NVIDIA cards.
+    nvml: Option<Nvml>,
+    /// True once libnvidia-ml.so.1 failed to load, so we do not retry every tick.
+    nvml_unavailable: bool,
     /// The `nvidia-smi -l 1` stream, while no NVIDIA card can suspend.
     child: Option<Child>,
     /// nvidia-smi's card index to PCI address, looked up on first use.
@@ -325,6 +498,9 @@ impl GpuSampler {
         let mut sampler = Self {
             cards: Vec::new(),
             latest: Arc::new(Mutex::new(HashMap::new())),
+            nvml_fans: Arc::new(Mutex::new(HashMap::new())),
+            nvml: None,
+            nvml_unavailable: false,
             child: None,
             nvidia_slots: None,
             opened: None,
@@ -420,6 +596,12 @@ impl GpuSampler {
             if self.child.is_none() {
                 self.start_nvidia();
             }
+            if self.nvml.is_none() && !self.nvml_unavailable {
+                match Nvml::open() {
+                    Some(handle) => self.nvml = Some(handle),
+                    None => self.nvml_unavailable = true,
+                }
+            }
         } else {
             self.stop();
         }
@@ -433,6 +615,13 @@ impl GpuSampler {
             return;
         }
         let latest = Arc::clone(&self.latest);
+        let nvml_fans = Arc::clone(&self.nvml_fans);
+        let slots: Vec<String> = self
+            .cards
+            .iter()
+            .filter(|c| c.kind == Kind::Nvidia)
+            .map(|c| c.slot.clone())
+            .collect();
         let querying = Arc::clone(&self.querying);
         std::thread::spawn(move || {
             let out = run(
@@ -443,6 +632,22 @@ impl GpuSampler {
             if let Ok(mut map) = latest.lock() {
                 for (slot, snapshot) in out.lines().filter_map(parse_nvidia_line) {
                     map.insert(slot, snapshot);
+                }
+            }
+            if let Some(nvml) = Nvml::open() {
+                let mut next = HashMap::new();
+                for slot in &slots {
+                    let fans: Vec<Value> = nvml
+                        .fans_for_slot(slot)
+                        .iter()
+                        .map(NvmlFan::to_json)
+                        .collect();
+                    if !fans.is_empty() {
+                        next.insert(slot.clone(), fans);
+                    }
+                }
+                if let Ok(mut map) = nvml_fans.lock() {
+                    *map = next;
                 }
             }
             querying.store(false, Ordering::SeqCst);
@@ -522,23 +727,38 @@ impl GpuSampler {
 
     fn hwmon_value(hwmon: Option<&String>, prefix: &str, labels: &[&str]) -> Option<f64> {
         let hwmon = hwmon?;
-        let mut chosen: Option<String> = None;
-        for entry in list_dir(hwmon) {
-            if entry.starts_with(prefix) && entry.ends_with("_input") {
-                let key = &entry[..entry.len() - 6];
-                let label = read_text(format!("{hwmon}/{key}_label"))
-                    .unwrap_or_default()
-                    .to_lowercase();
-                let preferred = labels.contains(&label.as_str());
-                if preferred || chosen.is_none() {
-                    chosen = Some(entry.clone());
-                    if preferred {
-                        break;
+        let entries = list_dir(hwmon);
+        // amdgpu on newer RDNA cards (e.g. RX 9060 XT) exposes power1_average
+        // without power1_input. Prefer _input and fall back to _average.
+        let suffixes: &[&str] = if prefix == "power" {
+            &["_input", "_average"]
+        } else {
+            &["_input"]
+        };
+        for suffix in suffixes {
+            let mut chosen: Option<String> = None;
+            for entry in &entries {
+                if entry.starts_with(prefix) && entry.ends_with(suffix) {
+                    let key = &entry[..entry.len() - suffix.len()];
+                    let label = read_text(format!("{hwmon}/{key}_label"))
+                        .unwrap_or_default()
+                        .to_lowercase();
+                    let preferred = labels.contains(&label.as_str());
+                    if preferred || chosen.is_none() {
+                        chosen = Some(entry.clone());
+                        if preferred {
+                            break;
+                        }
                     }
                 }
             }
+            if let Some(entry) = chosen {
+                if let Some(value) = pm::read_hwmon_f64(&format!("{hwmon}/{entry}")) {
+                    return Some(value);
+                }
+            }
         }
-        pm::read_hwmon_f64(&format!("{hwmon}/{}", chosen?))
+        None
     }
 
     /// The `prefix` input labelled exactly `label`, with no fallback.
@@ -611,6 +831,27 @@ impl GpuSampler {
                     "util": Value::Null,
                 })
             });
+            let fans = if let Some(nvml) = &self.nvml {
+                let list: Vec<Value> = nvml
+                    .fans_for_slot(&card.slot)
+                    .iter()
+                    .map(NvmlFan::to_json)
+                    .collect();
+                (!list.is_empty()).then_some(list)
+            } else {
+                self.nvml_fans
+                    .lock()
+                    .ok()
+                    .and_then(|map| map.get(&card.slot).cloned())
+            };
+            if let Some(list) = fans {
+                if snapshot["fan"].is_null() {
+                    if let Some(pct) = list.first().and_then(|f| f["percent"].as_f64()) {
+                        snapshot["fan"] = json!(pct);
+                    }
+                }
+                snapshot["fans"] = Value::Array(list);
+            }
             snapshot["id"] = Value::String(card.slot.clone());
             return snapshot;
         }
@@ -764,6 +1005,7 @@ impl GpuSampler {
     }
 
     pub fn stop(&mut self) {
+        self.nvml = None;
         if let Some(mut child) = self.child.take() {
             kill_process_group(child.id());
             let _ = child.wait();
@@ -866,6 +1108,9 @@ mod tests {
         let sampler = GpuSampler {
             cards: vec![card(Kind::Nvidia, "0000:01:00.0", true)],
             latest: Arc::new(Mutex::new(HashMap::new())),
+            nvml_fans: Arc::new(Mutex::new(HashMap::new())),
+            nvml: None,
+            nvml_unavailable: true,
             child: None,
             nvidia_slots: None,
             opened: None,
@@ -890,6 +1135,12 @@ mod tests {
                 "0000:01:00.0".to_string(),
                 json!({"name": "RTX", "vendor": "nvidia", "util": 40.0, "temp": 60.0}),
             )]))),
+            nvml_fans: Arc::new(Mutex::new(HashMap::from([(
+                "0000:01:00.0".to_string(),
+                vec![json!({"index": 0, "rpm": 1100, "percent": 30})],
+            )]))),
+            nvml: None,
+            nvml_unavailable: true,
             child: None,
             nvidia_slots: None,
             opened: None,
@@ -903,6 +1154,39 @@ mod tests {
         assert_eq!(reading["name"], "RTX");
         assert!(reading["util"].is_null());
         assert!(reading["temp"].is_null());
+        assert!(reading["fans"].is_null());
+    }
+
+    #[test]
+    fn nvml_fans_attach_to_awake_nvidia_cards_and_backfill_fan_percent() {
+        let sampler = GpuSampler {
+            cards: vec![card(Kind::Nvidia, "0000:01:00.0", true)],
+            latest: Arc::new(Mutex::new(HashMap::from([(
+                "0000:01:00.0".to_string(),
+                json!({"name": "RTX 3090", "vendor": "nvidia", "util": 12.0, "fan": null}),
+            )]))),
+            nvml_fans: Arc::new(Mutex::new(HashMap::from([(
+                "0000:01:00.0".to_string(),
+                vec![
+                    NvmlFan { index: 0, rpm: Some(1007), percent: Some(30) }.to_json(),
+                    NvmlFan { index: 1, rpm: Some(1019), percent: Some(31) }.to_json(),
+                ],
+            )]))),
+            nvml: None,
+            nvml_unavailable: true,
+            child: None,
+            nvidia_slots: None,
+            opened: None,
+            querying: Arc::new(AtomicBool::new(false)),
+            intel_idle: HashMap::new(),
+            intel_cached: HashMap::new(),
+            asleep: Vec::new(),
+        };
+        let reading = sampler.sample_card(&sampler.cards[0]);
+        assert_eq!(reading["fan"], 30.0);
+        assert_eq!(reading["fans"].as_array().unwrap().len(), 2);
+        assert_eq!(reading["fans"][0]["rpm"], 1007);
+        assert_eq!(reading["fans"][1]["rpm"], 1019);
     }
 
     #[test]
@@ -991,6 +1275,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn gpu_power_falls_back_to_power_average_when_input_is_missing() {
+        let dir = crate::util::test_dir("pavg");
+        std::fs::write(dir.join("power1_average"), "29000000\n").unwrap();
+        std::fs::write(dir.join("power1_label"), "PPT\n").unwrap();
+        let hwmon = dir.to_string_lossy().to_string();
+        assert_eq!(
+            GpuSampler::hwmon_value(Some(&hwmon), "power", &["ppt", "power"]),
+            Some(29_000_000.0)
+        );
+        std::fs::write(dir.join("power1_input"), "31000000\n").unwrap();
+        assert_eq!(
+            GpuSampler::hwmon_value(Some(&hwmon), "power", &["ppt", "power"]),
+            Some(31_000_000.0)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn fake_intel_sampler(name: &str, driver: &str, control: &str, status: &str) -> (std::path::PathBuf, GpuSampler) {
         let root = crate::util::test_dir(&format!("intel-{name}"));
         let card_dir = root.join("card1");
@@ -1013,6 +1315,9 @@ mod tests {
         let sampler = GpuSampler {
             cards: vec![entry],
             latest: Arc::new(Mutex::new(HashMap::new())),
+            nvml_fans: Arc::new(Mutex::new(HashMap::new())),
+            nvml: None,
+            nvml_unavailable: true,
             child: None,
             nvidia_slots: None,
             opened: None,

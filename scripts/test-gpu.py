@@ -97,6 +97,23 @@ class NvidiaAccessTests(unittest.TestCase):
         self.assertEqual(reading["name"], "RTX")
         self.assertIsNone(reading["util"])
         self.assertNotIn("temp", reading)
+        self.assertNotIn("fans", reading)
+
+    def test_nvml_fans_attach_to_awake_nvidia_card(self):
+        sampler = NAMESPACE["GpuSampler"].__new__(NAMESPACE["GpuSampler"])
+        sampler.lock = NAMESPACE["threading"].Lock()
+        sampler.latest = {"0000:01:00.0": {"name": "RTX 3090", "vendor": "nvidia", "util": 12.0, "fan": None}}
+        sampler.nvml_fans = {"0000:01:00.0": [
+            {"index": 0, "rpm": 1007, "percent": 30},
+            {"index": 1, "rpm": 1019, "percent": 31},
+        ]}
+        sampler.nvml = None
+        sampler.asleep = set()
+        card = SimpleNamespace(kind="nvidia", slot="0000:01:00.0", name="")
+        reading = sampler._sample_card(card)
+        self.assertEqual(reading["fan"], 30.0)
+        self.assertEqual(len(reading["fans"]), 2)
+        self.assertEqual(reading["fans"][0]["rpm"], 1007)
 
 
 class MemoryClockTests(unittest.TestCase):
@@ -584,6 +601,17 @@ class PowerLimitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as hwmon:
             Path(hwmon, "power1_cap").write_text("355000000\n")
             self.assertEqual(NAMESPACE["GpuSampler"]._hwmon_power_limit(hwmon), 355.0)
+            Path(hwmon, "power1_average").write_text("29000000\n")
+            Path(hwmon, "power1_label").write_text("PPT\n")
+            self.assertEqual(
+                NAMESPACE["GpuSampler"]._hwmon_value(hwmon, "power", ("ppt", "power")),
+                29_000_000.0,
+            )
+            Path(hwmon, "power1_input").write_text("31000000\n")
+            self.assertEqual(
+                NAMESPACE["GpuSampler"]._hwmon_value(hwmon, "power", ("ppt", "power")),
+                31_000_000.0,
+            )
 
 
 class ReadWindowTests(unittest.TestCase):

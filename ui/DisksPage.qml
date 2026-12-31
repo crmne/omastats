@@ -296,11 +296,12 @@ Column {
     foreground: root.foreground
 
     CardHeader {
-      title: root.selected === "all" ? "All disks" : Model.volumeName(root.selectedVolume ? root.selectedVolume.mount : root.selected)
+      title: root.selected === "all" ? "All disks" : Model.volumeName(root.selectedVolume ? root.selectedVolume.mount : (root.flag("hardwareLabels") ? Model.diskName(root.snap, root.selected) : root.selected))
       detail: {
         if (root.selected === "all") return ""
         var v = root.selectedVolume
         if (root.selectedNetwork) return v.device || ""
+        if (root.flag("hardwareLabels")) return Model.diskName(root.snap, root.selected)
         return root.selected + (v && v.model ? " · " + v.model : "")
       }
       foreground: root.foreground

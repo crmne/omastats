@@ -80,7 +80,7 @@ Column {
     return Math.max(0, Math.min(1, Model.num(celsius) / limit))
   }
 
-  function displayLabel(temp) { return Model.sensorLabel(temp) }
+  function displayLabel(temp) { return Model.sensorLabel(temp, root.flag("hardwareLabels")) }
 
   width: parent ? parent.width : implicitWidth
   spacing: Style.space(10)
@@ -207,6 +207,8 @@ Column {
         readonly property var modelData: root.fans[index] || ({})
         readonly property var parts: Model.fanParts(modelData)
         label: String(modelData.label || "Fan")
+        detail: Model.finiteValue(modelData.rpm) && Model.finiteValue(modelData.percent) && Model.num(modelData.rpm) > 0
+          ? Math.round(modelData.percent) + "%" : ""
         value: parts.value
         unit: parts.unit
         boldValue: false

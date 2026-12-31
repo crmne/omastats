@@ -53,8 +53,9 @@ Column {
     return out
   }
   readonly property var snapshot: service ? service.snapshot : ({})
-  readonly property var diskOptions: Model.diskOptions(snapshot)
-  readonly property var sensorOptions: Model.sensorOptions(snapshot)
+  readonly property bool hardwareLabels: Model.flag(settings, "hardwareLabels")
+  readonly property var diskOptions: Model.diskOptions(snapshot, hardwareLabels)
+  readonly property var sensorOptions: Model.sensorOptions(snapshot, hardwareLabels)
   // Choices saved before devices had ids read as the ids they now map to.
   readonly property var stableSettings: Model.withStableSettings(settings, snapshot)
   readonly property var barDiskList: Model.barDisksHere(snapshot, stableSettings)
@@ -473,6 +474,12 @@ Column {
       options: [{ value: "text", label: "Letters" }, { value: "inline", label: "Inline" }, { value: "icon", label: "Icons" }]
       value: String(Model.settingValue(root.settings, "barLabels"))
       onChanged: function(value) { root.set("barLabels", value) }
+    }
+
+    FlagRow {
+      label: "Drive model names"
+      checked: Model.flag(root.settings, "hardwareLabels")
+      onToggled: root.set("hardwareLabels", !checked)
     }
 
     ChoiceRow {

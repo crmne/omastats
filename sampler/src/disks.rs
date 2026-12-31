@@ -89,6 +89,7 @@ struct MountEntry {
 pub struct DiskSampler {
     prev: HashMap<String, Counters>,
     ids: HashMap<String, String>,
+    models: HashMap<String, String>,
     volumes: Vec<Volume>,
     volumes_stamp: f64,
     drive_temps: HashMap<String, String>,
@@ -96,6 +97,41 @@ pub struct DiskSampler {
     mount_keys: HashMap<u64, String>,
     /// Network mounts whose statvfs has not returned yet.
     stuck: Arc<Mutex<HashSet<String>>>,
+}
+
+/// Combine a block device's sysfs vendor and model into one readable label,
+/// ignoring generic bus placeholders such as "ATA" or "Generic-".
+pub(crate) fn format_disk_model(vendor: &str, model: &str) -> String {
+    let collapse = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let vendor = collapse(vendor);
+    let model = collapse(model);
+    let v_clean = vendor.trim_end_matches('-').to_ascii_lowercase();
+    let useful_vendor = !v_clean.is_empty()
+        && !matches!(
+            v_clean.as_str(),
+            "ata" | "nvme" | "scsi" | "generic" | "virtio" | "usb"
+        );
+    let combined = if model.is_empty() {
+        if useful_vendor { vendor } else { String::new() }
+    } else if useful_vendor
+        && !model
+            .to_ascii_lowercase()
+            .starts_with(&vendor.to_ascii_lowercase())
+    {
+        format!("{vendor} {model}")
+    } else {
+        model
+    };
+    bounded_text(&combined, EXTERNAL_TEXT_LIMIT)
+}
+
+fn read_disk_model(disk: &str) -> String {
+    let vendor = read_text(format!("/sys/block/{disk}/device/vendor")).unwrap_or_default();
+    let model = read_text(format!("/sys/block/{disk}/device/model"))
+        .filter(|m| !m.is_empty())
+        .or_else(|| read_text(format!("/sys/block/{disk}/device/name")))
+        .unwrap_or_default();
+    format_disk_model(&vendor, &model)
 }
 
 fn statvfs(path: &str) -> Option<(u64, u64, u64)> {
@@ -514,6 +550,7 @@ impl DiskSampler {
         let mut sampler = Self {
             prev: HashMap::new(),
             ids: HashMap::new(),
+            models: HashMap::new(),
             volumes: Vec::new(),
             volumes_stamp: 0.0,
             drive_temps: HashMap::new(),
@@ -674,16 +711,7 @@ impl DiskSampler {
                     if disk.is_empty() {
                         return (String::new(), false, false, false);
                     }
-                    let model = bounded_text(
-                        &read_text(format!("/sys/block/{disk}/device/model"))
-                            .filter(|m| !m.is_empty())
-                            .or_else(|| read_text(format!("/sys/block/{disk}/device/name")))
-                            .unwrap_or_default()
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                        EXTERNAL_TEXT_LIMIT,
-                    );
+                    let model = read_disk_model(&disk);
                     (
                         model,
                         read_i64(format!("/sys/block/{disk}/queue/rotational")) == Some(1),
@@ -757,6 +785,10 @@ impl DiskSampler {
         // Disks come and go with hotplug; look their identities up again then.
         if current.len() != self.prev.len() || current.keys().any(|k| !self.prev.contains_key(k)) {
             self.ids = scan_disk_ids();
+            self.models = current
+                .keys()
+                .map(|name| (name.clone(), read_disk_model(name)))
+                .collect();
         }
 
         let mut per_disk = Map::new();
@@ -784,10 +816,12 @@ impl DiskSampler {
                 .map(|t| round1(t as f64 / 1000.0));
             temps.insert(name.clone(), temp);
             let id = self.ids.get(name).unwrap_or(name);
+            let model = self.models.get(name).map(String::as_str).unwrap_or("");
             per_disk.insert(
                 name.clone(),
                 json!({
                     "id": id,
+                    "model": model,
                     "read": read_rate,
                     "write": write_rate,
                     "temp": temp,
@@ -1053,5 +1087,14 @@ mod tests {
         assert!(!plain_name("root; rm -rf /"));
         assert!(!plain_name("$(id)"));
         assert!(!plain_name("/dev/../etc"));
+    }
+
+    #[test]
+    fn disk_model_combines_useful_vendor_and_drops_generic_bus_names() {
+        assert_eq!(format_disk_model("ATA     ", "Samsung SSD 860 "), "Samsung SSD 860");
+        assert_eq!(format_disk_model("Micron  ", "CT2000X6SSD9"), "Micron CT2000X6SSD9");
+        assert_eq!(format_disk_model("Generic-", "USB3.0 CRW  -0"), "USB3.0 CRW -0");
+        assert_eq!(format_disk_model("Samsung", "Samsung SSD 990 EVO 2TB"), "Samsung SSD 990 EVO 2TB");
+        assert_eq!(format_disk_model("", "KIOXIA-EXCERIA G3 SSD"), "KIOXIA-EXCERIA G3 SSD");
     }
 }

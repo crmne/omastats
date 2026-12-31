@@ -143,6 +143,65 @@ test("disk choices follow the drive, not the kernel name it booted with", () => 
   assert.deepEqual(plain(model.barDisks({ barDisks: usb })), [{ disk: usb, show: "speed" }]);
 });
 
+test("disks are labeled by brand and model when hardwareLabels is enabled", () => {
+  const snapshot = {
+    disks: {
+      perDisk: {
+        nvme0n1: { id: "nvme-KIOXIA-EXCERIA_G3_SSD_A", model: "KIOXIA-EXCERIA G3 SSD" },
+        nvme1n1: { id: "nvme-Samsung_SSD_970_EVO_Plus_1TB_B", model: "Samsung SSD 970 EVO Plus 1TB" },
+        nvme2n1: { id: "nvme-Samsung_SSD_990_EVO_2TB_C", model: "Samsung SSD 990 EVO 2TB" },
+        sda: { id: "ata-Samsung_SSD_860_D", model: "Samsung SSD 860" },
+        sdb: { id: "ata-CT2000MX500SSD1_E", model: "CT2000MX500SSD1" },
+        sdc: { id: "ata-ST4000LM024-2AN17V_F", model: "ST4000LM024-2AN1" },
+        sdd: { id: "usb-Micron_CT2000X6SSD9_G-0:0", model: "Micron CT2000X6SSD9" },
+        sde: { id: "ata-plain", model: "" },
+      },
+    },
+    sensors: {
+      temps: [
+        { id: "nvme@0000:02:00.0/temp1", chip: "NVMe 1", label: "Composite", modelTitle: "KIOXIA-EXCERIA G3 SSD Composite", value: 45 },
+      ],
+    },
+  };
+  // Default (hardwareLabels: false) preserves existing NV0 / nvme0n1 / NVMe 1 labels.
+  assert.equal(model.SETTINGS.hardwareLabels, false);
+  assert.equal(model.diskShort("nvme0n1", snapshot, false), "NV0");
+  assert.equal(model.diskShort("nvme1n1", snapshot, false), "NV1");
+  assert.equal(model.sensorLabel(snapshot.sensors.temps[0], false), "NVMe 1 Composite");
+  assert.ok(plain(model.diskOptions(snapshot, false)).some(o => o.label.startsWith("nvme0n1 · ")));
+  // Opt-in (hardwareLabels: true) uses brand/model names and short model-derived bar tags.
+  assert.equal(model.diskShort("nvme0n1", snapshot, true), "G3");
+  assert.equal(model.diskShort("nvme1n1", snapshot, true), "970");
+  assert.equal(model.diskShort("nvme2n1", snapshot, true), "990");
+  assert.equal(model.diskShort("sda", snapshot, true), "860");
+  assert.equal(model.diskShort("sdb", snapshot, true), "MX5");
+  assert.equal(model.diskShort("sdc", snapshot, true), "ST4");
+  assert.equal(model.diskShort("sdd", snapshot, true), "X6");
+  assert.equal(model.diskShort("sde", snapshot, true), "SDE");
+  assert.equal(model.diskName(snapshot, "nvme1n1"), "Samsung SSD 970 EVO Plus 1TB");
+  assert.equal(model.diskName(snapshot, "sde"), "sde");
+  assert.equal(model.sensorLabel(snapshot.sensors.temps[0], true), "KIOXIA-EXCERIA G3 SSD Composite");
+  assert.equal(model.sensorReading(snapshot, "nvme@0000:02:00.0/temp1", "Celsius", true).label, "KIOXIA-EXCERIA G3 SSD Composite");
+  const options = plain(model.diskOptions(snapshot, true));
+  assert.equal(options[0].label, "All disks");
+  assert.ok(options.some(o => o.label === "KIOXIA-EXCERIA G3 SSD"));
+  assert.ok(options.every(o => !/^nvme\d+n\d+/.test(o.label)), "kernel names do not lead disk options");
+  // Two identical drives are told apart stably by id, never by kernel name.
+  const dup = {
+    disks: {
+      perDisk: {
+        nvme0n1: { id: "nvme-Samsung_990_B", model: "Samsung SSD 990 EVO 2TB" },
+        nvme1n1: { id: "nvme-Samsung_990_A", model: "Samsung SSD 990 EVO 2TB" },
+      },
+    },
+  };
+  assert.equal(model.diskName(dup, "nvme1n1"), "Samsung SSD 990 EVO 2TB 1");
+  assert.equal(model.diskName(dup, "nvme0n1"), "Samsung SSD 990 EVO 2TB 2");
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "../manifest.json"), "utf8"));
+  assert.equal(manifest.barWidget.defaults.hardwareLabels, false);
+  assert.ok(manifest.barWidget.schema.some(setting => setting.key === "hardwareLabels"));
+});
+
 test("disks and sensors saved by kernel or driver name move to their ids once", () => {
   const kioxia = "nvme-KIOXIA-EXCERIA_G3_SSD_YFWKS0TJZ3TS";
   const snapshot = {
@@ -587,6 +646,25 @@ test("Sensors speaks for the discrete GPU and lists NVIDIA temperature and fan",
   assert.equal(model.fanFraction(fans[1]), 0.3);
   assert.equal(model.sensorReading(snapshot, "gpufan:0000:01:00.0", "Celsius").text, "30");
   assert.ok(model.sensorOptions(snapshot).some(o => o.value === "gpufan:0000:01:00.0"));
+
+  // Per-fan NVML readings report RPM for every fan and keep legacy gpufan:<slot> working.
+  const nvmlSnap = {
+    gpus: [{
+      id: "0000:01:00.0", name: "NVIDIA GeForce RTX 3090", vendor: "nvidia", temp: 53, fan: 30,
+      fans: [{ index: 0, rpm: 1007, percent: 30 }, { index: 1, rpm: 1019, percent: 31 }],
+    }],
+    sensors: { temps: [], fans: [] },
+  };
+  const nvmlFans = plain(model.sensorFans(nvmlSnap));
+  assert.equal(nvmlFans.length, 2);
+  assert.deepEqual(nvmlFans.map(f => f.label), ["NVIDIA RTX 3090 fan 1", "NVIDIA RTX 3090 fan 2"]);
+  assert.deepEqual(nvmlFans.map(f => plain(model.fanParts(f))), [
+    { value: "1007", unit: "rpm" },
+    { value: "1019", unit: "rpm" },
+  ]);
+  assert.equal(model.fanFraction(nvmlFans[0]), 0.3);
+  assert.equal(model.sensorReading(nvmlSnap, "gpufan:0000:01:00.0:1", "Celsius").text, "1019");
+  assert.equal(model.sensorReading(nvmlSnap, "gpufan:0000:01:00.0", "Celsius").text, "1007");
 });
 
 test("an integrated GPU still stands for GPU when it is the only one", () => {

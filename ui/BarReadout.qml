@@ -131,15 +131,16 @@ WidgetButton {
   }
 
   // Sensors: one glyph + figure per selected sensor that exists right now.
+  readonly property bool hardwareLabels: Model.flag(settings, "hardwareLabels")
   readonly property var sensorReadings: {
     var ids = Model.parseList(barSensors)
     var out = []
     for (var i = 0; i < ids.length; i++) {
-      var reading = Model.sensorReading(snap, ids[i], temperatureUnit)
+      var reading = Model.sensorReading(snap, ids[i], temperatureUnit, hardwareLabels)
       if (reading) out.push(reading)
     }
     if (out.length === 0) {
-      var fallback = Model.sensorReading(snap, "cpu", temperatureUnit)
+      var fallback = Model.sensorReading(snap, "cpu", temperatureUnit, hardwareLabels)
       if (fallback) out.push(fallback)
     }
     return out
@@ -187,15 +188,19 @@ WidgetButton {
   }
 
   function fanSummary() {
-    var fans = Array.isArray(sensors.fans) ? sensors.fans : []
-    // Board and AMD fans in rpm; NVIDIA's percent cannot join the average.
+    var fans = Model.sensorFans(snap)
+    // Average fans that report rpm; percent-only fans still count as on.
     var active = 0
+    var rpmFans = 0
     var sum = 0
     for (var i = 0; i < fans.length; i++) {
-      if (fans[i].rpm > 0) { active += 1; sum += fans[i].rpm }
+      if (!Model.fanSpinning(fans[i])) continue
+      active += 1
+      var rpm = Model.num(fans[i].rpm)
+      if (rpm > 0) { rpmFans += 1; sum += rpm }
     }
     if (active === 0) return fans.length > 0 ? "Fans off" : ""
-    return "Fans " + Math.round(sum / active) + " rpm"
+    return rpmFans > 0 ? "Fans " + Math.round(sum / rpmFans) + " rpm" : "Fans on"
   }
 
   function tooltip() {
@@ -226,7 +231,7 @@ WidgetButton {
       case "network":
         return (net.default || "Network") + " · ↓ " + Model.rateText(net.rx) + " · ↑ " + Model.rateText(net.tx)
       case "disks": {
-        var name = singleDisk ? disksSource : "All disks"
+        var name = singleDisk ? (hardwareLabels ? Model.diskName(snap, disksSource) : disksSource) : "All disks"
         var speed = "read " + Model.rateText(diskRead) + " · write " + Model.rateText(diskWrite)
         var space = diskUsage.size > 0 ? Model.pairText(diskUsage.used, diskUsage.size) + " used (" + Model.percentText(ringValue * 100) + ")" : "no volumes mounted"
         if (diskShow === "used") return name + " · " + space + "\n" + speed
@@ -257,7 +262,7 @@ WidgetButton {
   horizontalMargin: 5
   fixedWidth: vertical ? -1 : content.implicitWidth + scaledHorizontalMargin * 2
   fixedHeight: vertical ? Math.max(Style.bar.iconSlot, stack.implicitHeight + Style.space(7)) : -1
-  readonly property var indicator: ready ? Model.labelSignal(module, snap, gpu, disksSource) : null
+  readonly property var indicator: ready ? Model.labelSignal(module, snap, gpu, disksSource, hardwareLabels) : null
   readonly property color labelColor: !indicator || !Model.flag(settings, "pressureLabels") ? foreground
     : indicator.level === 2 ? service.danger : indicator.level === 1 ? service.warn : foreground
   tooltipText: tooltip() + (indicator && module !== "gpu" && module !== "gpuMemory" ? "\n" + indicator.text : "")
@@ -402,7 +407,7 @@ WidgetButton {
           textFormat: Text.PlainText
           width: Math.ceil(sensorReserve.advanceWidth)
           horizontalAlignment: Text.AlignRight
-          text: root.ready ? String(sensorPair.reading.text || "") + String(sensorPair.reading.unit === "°" ? "°" : "") : "…"
+          text: root.ready ? String(sensorPair.reading.text || "") + String(sensorPair.reading.unit === "°" || sensorPair.reading.unit === "%" ? sensorPair.reading.unit : "") : "…"
           color: root.foreground
           font.family: root.fontFamily
           font.pixelSize: Style.font.body
@@ -510,7 +515,7 @@ WidgetButton {
         }
 
         FitText {
-          text: root.ready ? String(sensorStack.reading.text || "") + String(sensorStack.reading.unit === "°" ? "°" : "") : "…"
+          text: root.ready ? String(sensorStack.reading.text || "") + String(sensorStack.reading.unit === "°" || sensorStack.reading.unit === "%" ? sensorStack.reading.unit : "") : "…"
           color: root.foreground
           font.family: root.fontFamily
         }
